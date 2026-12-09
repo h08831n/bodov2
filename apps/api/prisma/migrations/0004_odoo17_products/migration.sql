@@ -99,7 +99,6 @@ CREATE TABLE "product_templates" (
 ALTER TABLE "products"
     ADD COLUMN "template_id" UUID,
     ADD COLUMN "price_extra_toman" DECIMAL(18,0) NOT NULL DEFAULT 0,
-    ADD COLUMN "stock_kg" DECIMAL(18,3) NOT NULL DEFAULT 0,
     ADD COLUMN "forecasted_kg" DECIMAL(18,3) NOT NULL DEFAULT 0,
     ADD COLUMN "sold_qty_kg" DECIMAL(18,3) NOT NULL DEFAULT 0,
     ADD COLUMN "purchased_qty_kg" DECIMAL(18,3) NOT NULL DEFAULT 0,
