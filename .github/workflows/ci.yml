@@ -117,7 +117,7 @@ jobs:
       - name: Dev Endpoint Production Guard Smoke Test (Verify 404 in production mode)
         shell: bash
         run: |
-          NODE_ENV=production node apps/api/dist/main.js &
+          JWT_SECRET=ci_production_smoke_jwt_secret_min_32_chars_override NODE_ENV=production node apps/api/dist/main.js &
           PROD_API_PID=$!
           SUCCESS=0
           for i in {1..30}; do
