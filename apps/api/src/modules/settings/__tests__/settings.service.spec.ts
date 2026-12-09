@@ -6,8 +6,14 @@ import { NotFoundException } from '@nestjs/common';
 describe('SettingsService', () => {
   let service: SettingsService;
   let mockPrisma: {
-    companyProfile: Record<string, jest.Mock>;
-    saleOrder: Record<string, jest.Mock>;
+    companyProfile: {
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      upsert: jest.Mock;
+    };
+    saleOrder: {
+      findFirst: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
 

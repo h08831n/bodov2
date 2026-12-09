@@ -100,12 +100,14 @@ describe('PostgreSQL 16 Database Integration Tests (S1.2)', () => {
       }
     }
 
-    // Initialize cluster roles as superuser with retry
+    // Initialize cluster roles as superuser with retry.
+    // Prefer 127.0.0.1 over localhost so PrismaClient (Rust engine) does not hit IPv6 ::1 on Windows Docker Desktop.
     let superClient: Client | null = null;
-    const candidates = [superuserUrl];
+    const candidates: string[] = [];
     if (superuserUrl.includes('@localhost:')) {
       candidates.push(superuserUrl.replace('@localhost:', '@127.0.0.1:'));
     }
+    candidates.push(superuserUrl);
 
     for (let attempt = 1; attempt <= 20; attempt++) {
       for (const url of candidates) {
@@ -444,6 +446,28 @@ describe('PostgreSQL 16 Database Integration Tests (S1.2)', () => {
   // Test 5: Seed idempotency and baseline contents
   // -------------------------------------------------------------
   it('5. seedBaseline is strictly idempotent and populates baseline entities', async () => {
+    // Apply post-init migrations (0002+) so PrismaClient queries match current schema.prisma
+    const migrationsDir = path.resolve(__dirname, '../../prisma/migrations');
+    const extraMigrations = fs
+      .readdirSync(migrationsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== '0001_init' && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+    const extraMigClient = new Client({
+      connectionString: getDbUrl(MIGRATOR_USER, MIGRATOR_PASS, testDbName),
+    });
+    await extraMigClient.connect();
+    try {
+      for (const dir of extraMigrations) {
+        const sqlPath = path.join(migrationsDir, dir, 'migration.sql');
+        if (fs.existsSync(sqlPath)) {
+          await extraMigClient.query(fs.readFileSync(sqlPath, 'utf8'));
+        }
+      }
+    } finally {
+      await extraMigClient.end();
+    }
+
     const prisma = new PrismaClient({
       datasources: {
         db: {
