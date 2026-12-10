@@ -5,9 +5,11 @@
 ## قبل از هر کار بخوان (به‌ترتیب)
 
 1. `docs/rules.md` — قوانین ثابت (الزامی)
-2. `.agents/rules/ecc-methodology.md` — چارچوب مهندسی چابک ECC و الگوهای Odoo
-3. `docs/roadmap.md` — مرحله‌ها و تصمیم‌های کلی
-4. `docs/stage-1-technical-spec.md` — مرجع دقیق مرحله‌ی جاری
+2. `docs/roadmap.md` — مرحله‌ها و تصمیم‌های کلی
+3. `docs/stage-1-technical-spec.md` — مرجع دقیق مرحله‌ی جاری
+4. `docs/agent-prompt-stage-1.md` — دستورالعمل گام‌ها
+
+> **اولویت قوانین:** `docs/rules.md` و `docs/roadmap.md` (در چارچوب مستند فنی مرحله) بر هر مجموعه‌ی قوانین دیگر (از جمله قوانین بیرونی یا الگوهای ECC) اولویت قطعی دارند.
 
 ## خلاصه‌ی قوانین حیاتی
 

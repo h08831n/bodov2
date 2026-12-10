@@ -51,5 +51,6 @@ Thumbs.db
 
 # ECC Source Cache
 .ecc/
+.agents/
 !.vscode/extensions.json
 !.vscode/settings.json
