@@ -1,13 +1,32 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma, SaleOrder, SaleOrderLine } from '@prisma/client';
-import { randomUUID } from 'crypto';
+import { newId } from '@bodo/utils';
 import { TenantPrismaService, TenantTransactionService } from '../../infra/tenancy';
 import {
   CreateSaleOrderInput,
   UpdateSaleOrderInput,
   TransitionStageInput,
   SaleOrderListQuery,
+  CreateSaleOrderLineInput,
 } from '@bodo/contracts';
+import {
+  calculateDocumentTotals,
+  formatDecimalTrimmed,
+  formatMoney,
+  resolveActiveCurrency,
+  toDecimal,
+} from '../../common/money';
+import { generateShareToken } from '../../common/security/share-token.util';
+
+type SaleOrderLineWithUom = SaleOrderLine & {
+  uom?: { id: string; name: string } | null;
+};
+
+type SaleOrderWithRelations = SaleOrder & {
+  lines?: SaleOrderLineWithUom[];
+  currency?: { code: string; symbol: string; decimals: number; name?: string } | null;
+  weighbridgeSlips?: Array<{ netWeightKg: Prisma.Decimal; deletedAt: Date | null }>;
+};
 
 @Injectable()
 export class SalesService {
@@ -20,21 +39,88 @@ export class SalesService {
     return this.tenantPrisma.client;
   }
 
+  private async validateLinesUnits(lines: CreateSaleOrderLineInput[]): Promise<void> {
+    const uomIds = Array.from(new Set(lines.map((l) => l.uomId)));
+    const uoms = await this.prisma.uom.findMany({
+      where: { id: { in: uomIds }, isActive: true },
+      select: { id: true },
+    });
+    if (uoms.length !== uomIds.length) {
+      throw new BadRequestException('یک یا چند واحد اندازه‌گیری در ردیف‌ها معتبر یا فعال نیستند');
+    }
+
+    const productIds = Array.from(
+      new Set(lines.map((l) => l.productId).filter((id): id is string => Boolean(id))),
+    );
+    if (productIds.length > 0) {
+      const products = await this.prisma.product.findMany({
+        where: { id: { in: productIds }, deletedAt: null },
+        include: { salesUoms: { select: { uomId: true } } },
+      });
+      const productMap = new Map(products.map((p) => [p.id, p]));
+      for (const line of lines) {
+        if (!line.productId) continue;
+        const product = productMap.get(line.productId);
+        if (!product) {
+          throw new BadRequestException(`کالای با شناسه ${line.productId} یافت نشد`);
+        }
+        const allowed = new Set<string>([
+          product.defaultSalesUomId,
+          ...product.salesUoms.map((su) => su.uomId),
+        ]);
+        if (!allowed.has(line.uomId)) {
+          throw new BadRequestException(
+            `واحد انتخاب‌شده برای کالای «${product.name}» جزو واحدهای مجاز فروش این کالا نیست`,
+          );
+        }
+      }
+    }
+  }
+
+  private computeExplicitWeightKg(
+    explicitOrderWeight: string | number | null | undefined,
+    lines?: Array<{ weightKg?: string | number | null }>,
+  ): Prisma.Decimal | null {
+    if (explicitOrderWeight !== undefined && explicitOrderWeight !== null) {
+      return toDecimal(explicitOrderWeight, 'وزن کل');
+    }
+    if (!lines || lines.length === 0) {
+      return null;
+    }
+    let hasExplicitLineWeight = false;
+    let sum = new Prisma.Decimal(0);
+    for (const line of lines) {
+      if (line.weightKg !== undefined && line.weightKg !== null) {
+        hasExplicitLineWeight = true;
+        sum = sum.plus(toDecimal(line.weightKg, 'وزن ردیف'));
+      }
+    }
+    return hasExplicitLineWeight ? sum : null;
+  }
+
   async create(data: CreateSaleOrderInput, salesperson?: { id: string; name: string }) {
     return this.txService.run(async () => {
-      // 1. Generate Quotation Number (SQ-YYYY-XXXX)
+      const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+      await this.validateLinesUnits(data.lines);
+
       const quotationNo = await this.getNextSequenceNumber('SALE_QUOTATION', 'SQ');
+      const { calculatedLines, subtotal, taxAmount, freightAmount, grandTotal } =
+        calculateDocumentTotals(
+          data.lines.map((l) => ({
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            taxPercent: l.taxPercent,
+          })),
+          data.freightAmount ?? '0',
+          currency.decimals,
+          currency.code,
+        );
 
-      // 2. Calculate line totals and grand totals
-      const freightToman = data.freightToman ?? 0;
-      const { calculatedLines, subtotal, tax, totalWeightKg, grandTotal } = this.calculateTotals(
-        data.lines,
-        freightToman,
-      );
+      const totalWeightKg = this.computeExplicitWeightKg(data.totalWeightKg, data.lines);
 
-      // 3. Create Sale Order with Lines
       const order = await this.prisma.saleOrder.create({
         data: {
+          id: newId(),
           quotationNo,
           customerId: data.customerId,
           customerName: data.customerName,
@@ -42,29 +128,43 @@ export class SalesService {
           expiryDate: data.expiryDate ? new Date(data.expiryDate) : null,
           salespersonId: salesperson?.id ?? null,
           salespersonName: salesperson?.name ?? null,
-          notes: data.notes ?? null,
+          currencyCode: currency.code,
+          subtotal,
+          taxAmount,
+          freightAmount,
+          grandTotal,
+          totalWeightKg,
           shippingAddress: data.shippingAddress ?? null,
-          subtotalToman: new Prisma.Decimal(subtotal),
-          taxToman: new Prisma.Decimal(tax),
-          freightToman: new Prisma.Decimal(freightToman),
-          grandTotalToman: new Prisma.Decimal(grandTotal),
-          totalWeightKg: new Prisma.Decimal(totalWeightKg),
+          notes: data.notes ?? null,
           lines: {
-            create: calculatedLines.map((line) => ({
-              productId: line.productId ?? null,
-              productName: line.productName,
-              mill: line.mill ?? '',
-              unit: line.unit ?? 'کیلوگرم',
-              quantity: new Prisma.Decimal(line.quantity),
-              unitPriceToman: new Prisma.Decimal(line.unitPriceToman),
-              taxPercent: new Prisma.Decimal(line.taxPercent),
-              totalPriceToman: new Prisma.Decimal(line.totalPriceToman),
-            })),
+            create: data.lines.map((line, idx) => {
+              const calc = calculatedLines[idx]!;
+              return {
+                id: newId(),
+                productId: line.productId ?? null,
+                productName: line.productName,
+                mill: line.mill ?? '',
+                uomId: line.uomId,
+                quantity: calc.quantity,
+                unitPrice: calc.unitPrice,
+                taxPercent: calc.taxPercent,
+                totalPrice: calc.lineTotal,
+                weightKg:
+                  line.weightKg !== undefined && line.weightKg !== null
+                    ? toDecimal(line.weightKg, 'وزن ردیف')
+                    : null,
+              };
+            }),
           },
         },
         include: {
-          lines: true,
+          lines: { include: { uom: { select: { id: true, name: true } } } },
           customer: true,
+          currency: { select: { code: true, symbol: true, decimals: true } },
+          weighbridgeSlips: {
+            where: { deletedAt: null },
+            select: { netWeightKg: true, deletedAt: true },
+          },
         },
       });
 
@@ -85,6 +185,10 @@ export class SalesService {
       where.customerId = query.customerId;
     }
 
+    if (query.currencyCode) {
+      where.currencyCode = query.currencyCode;
+    }
+
     if (query.search?.trim()) {
       const s = query.search.trim();
       where.OR = [
@@ -99,7 +203,12 @@ export class SalesService {
       orderBy: { date: 'desc' },
       take: query.limit ?? 50,
       include: {
-        lines: true,
+        lines: { include: { uom: { select: { id: true, name: true } } } },
+        currency: { select: { code: true, symbol: true, decimals: true } },
+        weighbridgeSlips: {
+          where: { deletedAt: null },
+          select: { netWeightKg: true, deletedAt: true },
+        },
       },
     });
 
@@ -112,8 +221,14 @@ export class SalesService {
       include: {
         lines: {
           orderBy: { createdAt: 'asc' },
+          include: { uom: { select: { id: true, name: true } } },
         },
         customer: true,
+        currency: { select: { code: true, symbol: true, decimals: true } },
+        weighbridgeSlips: {
+          where: { deletedAt: null },
+          select: { netWeightKg: true, deletedAt: true },
+        },
       },
     });
 
@@ -126,46 +241,107 @@ export class SalesService {
 
   async update(id: string, data: UpdateSaleOrderInput) {
     return this.txService.run(async () => {
-      const existing = await this.findById(id);
+      const existing = await this.prisma.saleOrder.findFirst({
+        where: { id, deletedAt: null },
+        include: {
+          lines: true,
+          currency: { select: { code: true, symbol: true, decimals: true } },
+        },
+      });
+
+      if (!existing) {
+        throw new NotFoundException('پیش‌فاکتور / سفارش مورد نظر یافت نشد');
+      }
 
       if (existing.stage === 'CONFIRMED' || existing.stage === 'CANCELLED') {
         throw new BadRequestException('سفارش‌های تایید شده یا لغو شده قابل ویرایش مستقیم نیستند');
       }
 
-      let subtotal = Number(existing.subtotalToman);
-      let tax = Number(existing.taxToman);
-      const freightToman =
-        data.freightToman !== undefined ? data.freightToman : Number(existing.freightToman ?? 0);
-      let totalWeightKg = Number(existing.totalWeightKg ?? 0);
-      let grandTotal = subtotal + tax + freightToman;
+      // Lock document currency once at least one line exists
+      if (
+        data.currencyCode !== undefined &&
+        data.currencyCode !== existing.currencyCode &&
+        existing.lines.length > 0
+      ) {
+        throw new BadRequestException(
+          'تغییر ارز سند پس از ثبت اولین ردیف کالا قفل شده و مجاز نیست',
+        );
+      }
+
+      const targetCurrencyCode = data.currencyCode ?? existing.currencyCode;
+      const currency = await resolveActiveCurrency(this.prisma, targetCurrencyCode);
+
+      let subtotal = existing.subtotal;
+      let taxAmount = existing.taxAmount;
+      let freightAmount = existing.freightAmount;
+      if (data.freightAmount !== undefined) {
+        freightAmount = toDecimal(data.freightAmount, 'کرایه حمل');
+      }
+      let grandTotal = subtotal.plus(taxAmount).plus(freightAmount);
+      let totalWeightKg = existing.totalWeightKg;
 
       if (data.lines && data.lines.length > 0) {
-        const calculated = this.calculateTotals(data.lines, freightToman);
-        subtotal = calculated.subtotal;
-        tax = calculated.tax;
-        totalWeightKg = calculated.totalWeightKg;
-        grandTotal = calculated.grandTotal;
-
-        // Replace lines
-        await this.prisma.saleOrderLine.deleteMany({
-          where: { orderId: id },
-        });
-
-        await this.prisma.saleOrderLine.createMany({
-          data: calculated.calculatedLines.map((line) => ({
-            orderId: id,
-            productId: line.productId ?? null,
-            productName: line.productName,
-            mill: line.mill ?? '',
-            unit: line.unit ?? 'کیلوگرم',
-            quantity: new Prisma.Decimal(line.quantity),
-            unitPriceToman: new Prisma.Decimal(line.unitPriceToman),
-            taxPercent: new Prisma.Decimal(line.taxPercent),
-            totalPriceToman: new Prisma.Decimal(line.totalPriceToman),
+        await this.validateLinesUnits(data.lines);
+        const calculated = calculateDocumentTotals(
+          data.lines.map((l) => ({
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            taxPercent: l.taxPercent,
           })),
+          freightAmount,
+          currency.decimals,
+          currency.code,
+        );
+        subtotal = calculated.subtotal;
+        taxAmount = calculated.taxAmount;
+        grandTotal = calculated.grandTotal;
+        totalWeightKg =
+          data.totalWeightKg !== undefined
+            ? data.totalWeightKg !== null
+              ? toDecimal(data.totalWeightKg, 'وزن کل')
+              : null
+            : this.computeExplicitWeightKg(undefined, data.lines);
+
+        await this.prisma.saleOrderLine.deleteMany({ where: { orderId: id } });
+        await this.prisma.saleOrderLine.createMany({
+          data: data.lines.map((line, idx) => {
+            const calc = calculated.calculatedLines[idx]!;
+            return {
+              id: newId(),
+              orderId: id,
+              productId: line.productId ?? null,
+              productName: line.productName,
+              mill: line.mill ?? '',
+              uomId: line.uomId,
+              quantity: calc.quantity,
+              unitPrice: calc.unitPrice,
+              taxPercent: calc.taxPercent,
+              totalPrice: calc.lineTotal,
+              weightKg:
+                line.weightKg !== undefined && line.weightKg !== null
+                  ? toDecimal(line.weightKg, 'وزن ردیف')
+                  : null,
+            };
+          }),
         });
-      } else if (data.freightToman !== undefined) {
-        grandTotal = subtotal + tax + freightToman;
+      } else if (data.freightAmount !== undefined || data.totalWeightKg !== undefined) {
+        const recalc = calculateDocumentTotals(
+          existing.lines.map((l) => ({
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            taxPercent: l.taxPercent,
+          })),
+          freightAmount,
+          currency.decimals,
+          currency.code,
+        );
+        subtotal = recalc.subtotal;
+        taxAmount = recalc.taxAmount;
+        grandTotal = recalc.grandTotal;
+        if (data.totalWeightKg !== undefined) {
+          totalWeightKg =
+            data.totalWeightKg !== null ? toDecimal(data.totalWeightKg, 'وزن کل') : null;
+        }
       }
 
       const updated = await this.prisma.saleOrder.update({
@@ -176,15 +352,24 @@ export class SalesService {
           }),
           ...(data.notes !== undefined && { notes: data.notes }),
           ...(data.shippingAddress !== undefined && { shippingAddress: data.shippingAddress }),
-          subtotalToman: new Prisma.Decimal(subtotal),
-          taxToman: new Prisma.Decimal(tax),
-          freightToman: new Prisma.Decimal(freightToman),
-          grandTotalToman: new Prisma.Decimal(grandTotal),
-          totalWeightKg: new Prisma.Decimal(totalWeightKg),
+          ...(existing.lines.length === 0 &&
+            data.currencyCode !== undefined && {
+              currencyCode: currency.code,
+            }),
+          subtotal,
+          taxAmount,
+          freightAmount,
+          grandTotal,
+          totalWeightKg,
         },
         include: {
-          lines: true,
+          lines: { include: { uom: { select: { id: true, name: true } } } },
           customer: true,
+          currency: { select: { code: true, symbol: true, decimals: true } },
+          weighbridgeSlips: {
+            where: { deletedAt: null },
+            select: { netWeightKg: true, deletedAt: true },
+          },
         },
       });
 
@@ -200,13 +385,10 @@ export class SalesService {
         stage: data.stage,
       };
 
-      // When transitioning to CONFIRMED, assign orderNo if not exists
       if (data.stage === 'CONFIRMED' && !order.orderNo) {
-        const orderNo = await this.getNextSequenceNumber('SALE_ORDER', 'SO');
-        updateData.orderNo = orderNo;
+        updateData.orderNo = await this.getNextSequenceNumber('SALE_ORDER', 'SO');
       }
 
-      // When transitioning to LOST
       if (data.stage === 'LOST') {
         if (data.lostReasonId) {
           updateData.lostReasonId = data.lostReasonId;
@@ -220,8 +402,13 @@ export class SalesService {
         where: { id },
         data: updateData,
         include: {
-          lines: true,
+          lines: { include: { uom: { select: { id: true, name: true } } } },
           customer: true,
+          currency: { select: { code: true, symbol: true, decimals: true } },
+          weighbridgeSlips: {
+            where: { deletedAt: null },
+            select: { netWeightKg: true, deletedAt: true },
+          },
         },
       });
 
@@ -233,55 +420,110 @@ export class SalesService {
     return this.transitionStage(id, { stage: 'CONFIRMED' });
   }
 
-  private calculateTotals(
-    lines: Array<{
-      productId?: string;
-      productName: string;
-      mill?: string;
-      unit?: string;
-      quantity: number;
-      unitPriceToman: number;
-      taxPercent?: number;
-    }>,
-    freightToman = 0,
-  ) {
-    let subtotal = 0;
-    let tax = 0;
-    let totalWeightKg = 0;
+  async createPortalLink(id: string, expiresInHours = 168) {
+    const order = await this.prisma.saleOrder.findFirst({
+      where: { id, deletedAt: null },
+      select: { id: true },
+    });
+    if (!order) {
+      throw new NotFoundException('پیش‌فاکتور / سفارش مورد نظر یافت نشد');
+    }
 
-    const calculatedLines = lines.map((line) => {
-      const lineSubtotal = line.quantity * line.unitPriceToman;
-      const taxPercent = line.taxPercent ?? 10;
-      const lineTax = Math.round(lineSubtotal * (taxPercent / 100));
-      const totalPriceToman = lineSubtotal + lineTax;
+    const { token, tokenHash } = generateShareToken();
+    const expiresAt = new Date(Date.now() + expiresInHours * 3600 * 1000);
 
-      subtotal += lineSubtotal;
-      tax += lineTax;
-
-      const u = line.unit?.trim().toLowerCase() ?? '';
-      if (u === 'تن' || u === 'ton' || u === 'tons') {
-        totalWeightKg += line.quantity * 1000;
-      } else {
-        totalWeightKg += line.quantity;
-      }
-
-      return {
-        ...line,
-        taxPercent,
-        totalPriceToman,
-      };
+    await this.prisma.saleOrder.update({
+      where: { id },
+      data: {
+        portalTokenHash: tokenHash,
+        portalTokenExpiresAt: expiresAt,
+        portalTokenRevokedAt: null,
+      },
     });
 
-    const grandTotal = subtotal + tax + freightToman;
-
     return {
-      calculatedLines,
-      subtotal,
-      tax,
-      freightToman,
-      totalWeightKg,
-      grandTotal,
+      token,
+      expiresAt: expiresAt.toISOString(),
     };
+  }
+
+  async revokePortalLink(id: string) {
+    const order = await this.prisma.saleOrder.findFirst({
+      where: { id, deletedAt: null },
+      select: { id: true },
+    });
+    if (!order) {
+      throw new NotFoundException('پیش‌فاکتور / سفارش مورد نظر یافت نشد');
+    }
+
+    await this.prisma.saleOrder.update({
+      where: { id },
+      data: { portalTokenRevokedAt: new Date() },
+    });
+
+    return { success: true };
+  }
+
+  async getCurrencyReport(currencyCode?: string) {
+    const where: Prisma.SaleOrderWhereInput = {
+      deletedAt: null,
+      stage: { notIn: ['LOST', 'CANCELLED'] },
+      ...(currencyCode ? { currencyCode: currencyCode.toUpperCase() } : {}),
+    };
+
+    const orders = await this.prisma.saleOrder.findMany({
+      where,
+      include: {
+        currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+      },
+    });
+
+    const grouped = new Map<
+      string,
+      {
+        currencyCode: string;
+        currencyName: string;
+        currencySymbol: string;
+        decimals: number;
+        orderCount: number;
+        subtotal: Prisma.Decimal;
+        taxAmount: Prisma.Decimal;
+        freightAmount: Prisma.Decimal;
+        grandTotal: Prisma.Decimal;
+      }
+    >();
+
+    for (const order of orders) {
+      const code = order.currencyCode;
+      const entry = grouped.get(code) ?? {
+        currencyCode: code,
+        currencyName: order.currency?.name ?? code,
+        currencySymbol: order.currency?.symbol ?? code,
+        decimals: order.currency?.decimals ?? 0,
+        orderCount: 0,
+        subtotal: new Prisma.Decimal(0),
+        taxAmount: new Prisma.Decimal(0),
+        freightAmount: new Prisma.Decimal(0),
+        grandTotal: new Prisma.Decimal(0),
+      };
+      entry.orderCount += 1;
+      entry.subtotal = entry.subtotal.plus(order.subtotal);
+      entry.taxAmount = entry.taxAmount.plus(order.taxAmount);
+      entry.freightAmount = entry.freightAmount.plus(order.freightAmount);
+      entry.grandTotal = entry.grandTotal.plus(order.grandTotal);
+      grouped.set(code, entry);
+    }
+
+    return Array.from(grouped.values()).map((g) => ({
+      currencyCode: g.currencyCode,
+      currencyName: g.currencyName,
+      currencySymbol: g.currencySymbol,
+      orderCount: g.orderCount,
+      subtotal: formatMoney(g.subtotal, g.decimals),
+      taxAmount: formatMoney(g.taxAmount, g.decimals),
+      freightAmount: formatMoney(g.freightAmount, g.decimals),
+      grandTotal: formatMoney(g.grandTotal, g.decimals),
+    }));
   }
 
   private async getNextSequenceNumber(code: string, prefix: string): Promise<string> {
@@ -298,9 +540,7 @@ export class SalesService {
       year = '1403';
     }
 
-    const sequence = await this.prisma.sequence.findUnique({
-      where: { code },
-    });
+    const sequence = await this.prisma.sequence.findUnique({ where: { code } });
 
     let nextVal = 1n;
     if (sequence) {
@@ -312,7 +552,7 @@ export class SalesService {
     } else {
       await this.prisma.sequence.create({
         data: {
-          id: randomUUID(),
+          id: newId(),
           code,
           prefix,
           nextValue: 2n,
@@ -324,7 +564,22 @@ export class SalesService {
     return `${prefix}-${year}-${seqStr}`;
   }
 
-  private formatSaleOrder(order: SaleOrder & { lines?: SaleOrderLine[] }) {
+  private formatSaleOrder(order: SaleOrderWithRelations) {
+    const decimals = order.currency?.decimals ?? 0;
+
+    let effectiveWeightKg: Prisma.Decimal | null = order.totalWeightKg;
+    if (order.weighbridgeSlips && order.weighbridgeSlips.length > 0) {
+      let wbSum = new Prisma.Decimal(0);
+      for (const slip of order.weighbridgeSlips) {
+        if (!slip.deletedAt) {
+          wbSum = wbSum.plus(slip.netWeightKg);
+        }
+      }
+      if (wbSum.gt(0)) {
+        effectiveWeightKg = wbSum;
+      }
+    }
+
     return {
       id: order.id,
       quotationNo: order.quotationNo,
@@ -340,28 +595,32 @@ export class SalesService {
         : null,
       salespersonId: order.salespersonId,
       salespersonName: order.salespersonName,
-      subtotalToman: Number(order.subtotalToman),
-      taxToman: Number(order.taxToman),
-      freightToman: Number(order.freightToman ?? 0),
-      grandTotalToman: Number(order.grandTotalToman),
-      totalWeightKg: Number(order.totalWeightKg ?? 0),
+      currencyCode: order.currencyCode,
+      currencySymbol: order.currency?.symbol,
+      subtotal: formatMoney(order.subtotal, decimals),
+      taxAmount: formatMoney(order.taxAmount, decimals),
+      freightAmount: formatMoney(order.freightAmount, decimals),
+      grandTotal: formatMoney(order.grandTotal, decimals),
+      totalWeightKg: formatDecimalTrimmed(effectiveWeightKg),
       shippingAddress: order.shippingAddress,
-      portalToken: order.portalToken,
+      hasPortalLink: Boolean(order.portalTokenHash && !order.portalTokenRevokedAt),
       lostReasonId: order.lostReasonId,
       lostNotes: order.lostNotes,
       notes: order.notes,
-      lines: order.lines?.map((line: SaleOrderLine) => ({
+      lines: order.lines?.map((line) => ({
         id: line.id,
         orderId: line.orderId,
         productId: line.productId,
         productName: line.productName,
         mill: line.mill,
-        unit: line.unit,
-        quantity: Number(line.quantity),
-        unitPriceToman: Number(line.unitPriceToman),
-        taxPercent: Number(line.taxPercent),
-        totalPriceToman: Number(line.totalPriceToman),
-        allocatedQuantity: Number(line.allocatedQuantity),
+        uomId: line.uomId,
+        uomName: line.uom?.name,
+        quantity: line.quantity.toString(),
+        unitPrice: formatMoney(line.unitPrice, decimals),
+        taxPercent: line.taxPercent.toString(),
+        totalPrice: formatMoney(line.totalPrice, decimals),
+        weightKg: formatDecimalTrimmed(line.weightKg),
+        allocatedQuantity: line.allocatedQuantity.toString(),
         createdAt: line.createdAt instanceof Date ? line.createdAt.toISOString() : line.createdAt,
         updatedAt: line.updatedAt instanceof Date ? line.updatedAt.toISOString() : line.updatedAt,
       })),

@@ -1,13 +1,33 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma, CrmLead } from '@prisma/client';
+import { newId } from '@bodo/utils';
 import { TenantPrismaService, TenantTransactionService } from '../../infra/tenancy';
-import { SalesService } from '../sales/sales.service';
+import { SalesService } from '../sales';
 import {
   CreateCrmLeadInput,
   UpdateCrmLeadInput,
   TransitionCrmStageInput,
   CrmLeadListQuery,
 } from '@bodo/contracts';
+import {
+  assertCurrencyPrecision,
+  formatDecimalTrimmed,
+  formatMoney,
+  resolveActiveCurrency,
+  toDecimal,
+} from '../../common/money';
+
+type CrmLeadWithRelations = CrmLead & {
+  contact?: { id: string; name: string } | null;
+  currency?: { code: string; name: string; symbol: string; decimals: number } | null;
+  saleOrder?: {
+    id: string;
+    quotationNo: string;
+    orderNo: string | null;
+    stage: string;
+    currencyCode: string;
+  } | null;
+};
 
 @Injectable()
 export class CrmService {
@@ -23,26 +43,45 @@ export class CrmService {
 
   async create(data: CreateCrmLeadInput, salesperson?: { id: string; name: string }) {
     return this.txService.run(async () => {
+      const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+      const expectedRevenue = toDecimal(data.expectedRevenue ?? '0', 'درآمد مورد انتظار');
+      assertCurrencyPrecision(
+        expectedRevenue,
+        currency.decimals,
+        currency.code,
+        'درآمد مورد انتظار',
+      );
+
+      const expectedWeightKg =
+        data.expectedWeightKg !== undefined && data.expectedWeightKg !== null
+          ? toDecimal(data.expectedWeightKg, 'وزن مورد انتظار')
+          : null;
+
       const lead = await this.prisma.crmLead.create({
         data: {
+          id: newId(),
           title: data.title,
           contactId: data.contactId ?? null,
           contactName: data.contactName,
           contactPhone: data.contactPhone ?? null,
           stage: data.stage ?? 'NEW',
           priority: data.priority ?? 1,
-          expectedRevenueToman: new Prisma.Decimal(data.expectedRevenueToman ?? 0),
-          expectedWeightKg: new Prisma.Decimal(data.expectedWeightKg ?? 0),
+          currencyCode: currency.code,
+          expectedRevenue,
+          expectedWeightKg,
           probability: data.probability ?? 20,
           salespersonId: salesperson?.id ?? null,
           salespersonName: salesperson?.name ?? null,
-          tags: data.tags ? JSON.stringify(data.tags) : '[]',
+          tags: JSON.stringify(data.tags ?? []),
           notes: data.notes ?? null,
           closeDate: data.closeDate ? new Date(data.closeDate) : null,
         },
         include: {
-          contact: true,
-          saleOrder: true,
+          contact: { select: { id: true, name: true } },
+          currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+          saleOrder: {
+            select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
+          },
         },
       });
 
@@ -67,6 +106,10 @@ export class CrmService {
       where.salespersonId = query.salespersonId;
     }
 
+    if (query.currencyCode) {
+      where.currencyCode = query.currencyCode;
+    }
+
     if (query.search?.trim()) {
       const s = query.search.trim();
       where.OR = [
@@ -81,8 +124,11 @@ export class CrmService {
       orderBy: { createdAt: 'desc' },
       take: query.limit ?? 50,
       include: {
-        contact: true,
-        saleOrder: true,
+        contact: { select: { id: true, name: true } },
+        currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+        saleOrder: {
+          select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
+        },
       },
     });
 
@@ -93,11 +139,10 @@ export class CrmService {
     const lead = await this.prisma.crmLead.findFirst({
       where: { id, deletedAt: null },
       include: {
-        contact: true,
+        contact: { select: { id: true, name: true } },
+        currency: { select: { code: true, name: true, symbol: true, decimals: true } },
         saleOrder: {
-          include: {
-            lines: true,
-          },
+          select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
         },
       },
     });
@@ -119,6 +164,20 @@ export class CrmService {
         throw new NotFoundException('فرصت فروش مورد نظر یافت نشد');
       }
 
+      const targetCurrencyCode = data.currencyCode ?? existing.currencyCode;
+      const currency = await resolveActiveCurrency(this.prisma, targetCurrencyCode);
+
+      let expectedRevenueUpdate: Prisma.Decimal | undefined;
+      if (data.expectedRevenue !== undefined) {
+        expectedRevenueUpdate = toDecimal(data.expectedRevenue, 'درآمد مورد انتظار');
+        assertCurrencyPrecision(
+          expectedRevenueUpdate,
+          currency.decimals,
+          currency.code,
+          'درآمد مورد انتظار',
+        );
+      }
+
       const updated = await this.prisma.crmLead.update({
         where: { id },
         data: {
@@ -127,13 +186,13 @@ export class CrmService {
           contactName: data.contactName !== undefined ? data.contactName : undefined,
           contactPhone: data.contactPhone !== undefined ? data.contactPhone : undefined,
           priority: data.priority !== undefined ? data.priority : undefined,
-          expectedRevenueToman:
-            data.expectedRevenueToman !== undefined
-              ? new Prisma.Decimal(data.expectedRevenueToman)
-              : undefined,
+          ...(data.currencyCode !== undefined && { currencyCode: currency.code }),
+          expectedRevenue: expectedRevenueUpdate,
           expectedWeightKg:
             data.expectedWeightKg !== undefined
-              ? new Prisma.Decimal(data.expectedWeightKg)
+              ? data.expectedWeightKg !== null
+                ? toDecimal(data.expectedWeightKg, 'وزن مورد انتظار')
+                : null
               : undefined,
           probability: data.probability !== undefined ? data.probability : undefined,
           tags: data.tags !== undefined ? JSON.stringify(data.tags) : undefined,
@@ -146,8 +205,11 @@ export class CrmService {
               : undefined,
         },
         include: {
-          contact: true,
-          saleOrder: true,
+          contact: { select: { id: true, name: true } },
+          currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+          saleOrder: {
+            select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
+          },
         },
       });
 
@@ -177,8 +239,11 @@ export class CrmService {
         probability: data.stage === 'WON' ? 100 : data.stage === 'LOST' ? 0 : existing.probability,
       },
       include: {
-        contact: true,
-        saleOrder: true,
+        contact: { select: { id: true, name: true } },
+        currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+        saleOrder: {
+          select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
+        },
       },
     });
 
@@ -189,7 +254,10 @@ export class CrmService {
     return this.txService.run(async () => {
       const lead = await this.prisma.crmLead.findFirst({
         where: { id, deletedAt: null },
-        include: { contact: true },
+        include: {
+          contact: true,
+          currency: true,
+        },
       });
 
       if (!lead) {
@@ -200,30 +268,50 @@ export class CrmService {
         throw new BadRequestException('برای صدور پیش‌فاکتور، اتصال فرصت به مشتری الزامی است');
       }
 
-      // Create a quotation via SalesService public API
+      const defaultUom =
+        (await this.prisma.uom.findFirst({ where: { name: 'کیلوگرم', isActive: true } })) ??
+        (await this.prisma.uom.findFirst({ where: { isActive: true } }));
+
+      if (!defaultUom) {
+        throw new BadRequestException('واحد اندازه‌گیری فعالی در سیستم یافت نشد');
+      }
+
+      const decimals = lead.currency?.decimals ?? 0;
+      const qty =
+        lead.expectedWeightKg && lead.expectedWeightKg.gt(0)
+          ? lead.expectedWeightKg
+          : new Prisma.Decimal(1);
+
+      const unitPrice =
+        lead.expectedRevenue.gt(0) && qty.gt(0)
+          ? lead.expectedRevenue.div(qty).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP)
+          : new Prisma.Decimal(0);
+
+      // Create quotation via SalesService public facade using exact Decimal strings
       const quotation = await this.salesService.create(
         {
           customerId: lead.contactId,
           customerName: lead.contactName,
+          currencyCode: lead.currencyCode,
           notes: `صادرشده از فرصت CRM: ${lead.title}`,
           lines: [
             {
               productName: lead.title,
               mill: '',
-              unit: 'کیلوگرم',
-              quantity: Number(lead.expectedWeightKg) > 0 ? Number(lead.expectedWeightKg) : 1000,
-              unitPriceToman:
-                Number(lead.expectedRevenueToman) > 0 && Number(lead.expectedWeightKg) > 0
-                  ? Math.round(Number(lead.expectedRevenueToman) / Number(lead.expectedWeightKg))
-                  : 0,
+              uomId: defaultUom.id,
+              quantity: qty.toString(),
+              unitPrice: unitPrice.toFixed(decimals),
               taxPercent: 10,
+              weightKg:
+                lead.expectedWeightKg && lead.expectedWeightKg.gt(0)
+                  ? lead.expectedWeightKg.toString()
+                  : null,
             },
           ],
         },
         salesperson,
       );
 
-      // Link quotation and advance stage to QUOTED
       const updatedLead = await this.prisma.crmLead.update({
         where: { id },
         data: {
@@ -232,8 +320,11 @@ export class CrmService {
           probability: Math.max(lead.probability, 60),
         },
         include: {
-          contact: true,
-          saleOrder: true,
+          contact: { select: { id: true, name: true } },
+          currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+          saleOrder: {
+            select: { id: true, quotationNo: true, orderNo: true, stage: true, currencyCode: true },
+          },
         },
       });
 
@@ -247,10 +338,26 @@ export class CrmService {
   async getPipelineMetrics() {
     const leads = await this.prisma.crmLead.findMany({
       where: { deletedAt: null },
+      include: {
+        currency: { select: { code: true, name: true, symbol: true, decimals: true } },
+      },
     });
 
-    const totalRevenue = leads.reduce((sum, l) => sum + Number(l.expectedRevenueToman), 0);
-    const totalWeightKg = leads.reduce((sum, l) => sum + Number(l.expectedWeightKg), 0);
+    // Aggregate revenue strictly per currency (never sum across different currencies)
+    const byCurrency = new Map<
+      string,
+      {
+        currencyCode: string;
+        currencyName: string;
+        currencySymbol: string;
+        decimals: number;
+        leadCount: number;
+        totalRevenue: Prisma.Decimal;
+      }
+    >();
+
+    let totalWeightKg = new Prisma.Decimal(0);
+    let hasWeight = false;
 
     const countsByStage: Record<string, number> = {
       NEW: 0,
@@ -262,32 +369,51 @@ export class CrmService {
       LOST: 0,
     };
 
-    leads.forEach((l) => {
-      const current = countsByStage[l.stage];
-      if (current !== undefined) {
-        countsByStage[l.stage] = current + 1;
+    for (const l of leads) {
+      const code = l.currencyCode;
+      const existing = byCurrency.get(code) ?? {
+        currencyCode: code,
+        currencyName: l.currency?.name ?? code,
+        currencySymbol: l.currency?.symbol ?? code,
+        decimals: l.currency?.decimals ?? 0,
+        leadCount: 0,
+        totalRevenue: new Prisma.Decimal(0),
+      };
+      existing.leadCount += 1;
+      existing.totalRevenue = existing.totalRevenue.plus(l.expectedRevenue);
+      byCurrency.set(code, existing);
+
+      if (l.expectedWeightKg !== null) {
+        hasWeight = true;
+        totalWeightKg = totalWeightKg.plus(l.expectedWeightKg);
       }
-    });
+
+      const currentStageCount = countsByStage[l.stage];
+      if (currentStageCount !== undefined) {
+        countsByStage[l.stage] = currentStageCount + 1;
+      }
+    }
 
     const totalClosed = (countsByStage['WON'] ?? 0) + (countsByStage['LOST'] ?? 0);
     const winRatePercent =
       totalClosed > 0 ? Math.round(((countsByStage['WON'] ?? 0) / totalClosed) * 100) : 0;
 
     return {
-      totalRevenueToman: totalRevenue,
-      totalWeightKg,
+      totalsByCurrency: Array.from(byCurrency.values()).map((c) => ({
+        currencyCode: c.currencyCode,
+        currencyName: c.currencyName,
+        currencySymbol: c.currencySymbol,
+        leadCount: c.leadCount,
+        totalRevenue: formatMoney(c.totalRevenue, c.decimals),
+      })),
+      totalWeightKg: hasWeight ? totalWeightKg.toString() : null,
       totalLeads: leads.length,
       countsByStage,
       winRatePercent,
     };
   }
 
-  private formatLead(
-    lead: CrmLead & {
-      contact?: { id: string; name: string } | null;
-      saleOrder?: { id: string; quotationNo: string; orderNo: string | null; stage: string } | null;
-    },
-  ) {
+  private formatLead(lead: CrmLeadWithRelations) {
     let tagsArray: string[] = [];
     if (typeof lead.tags === 'string') {
       try {
@@ -299,6 +425,8 @@ export class CrmService {
       tagsArray = lead.tags as string[];
     }
 
+    const decimals = lead.currency?.decimals ?? 0;
+
     return {
       id: lead.id,
       title: lead.title,
@@ -307,8 +435,10 @@ export class CrmService {
       contactPhone: lead.contactPhone,
       stage: lead.stage,
       priority: lead.priority,
-      expectedRevenueToman: Number(lead.expectedRevenueToman),
-      expectedWeightKg: Number(lead.expectedWeightKg),
+      currencyCode: lead.currencyCode,
+      currencySymbol: lead.currency?.symbol,
+      expectedRevenue: formatMoney(lead.expectedRevenue, decimals),
+      expectedWeightKg: formatDecimalTrimmed(lead.expectedWeightKg),
       probability: lead.probability,
       salespersonId: lead.salespersonId,
       salespersonName: lead.salespersonName,

@@ -12,6 +12,12 @@ describe('ContactsService', () => {
       findFirst: jest.Mock;
       update: jest.Mock;
     };
+    companyProfile: {
+      findUnique: jest.Mock;
+    };
+    currency: {
+      findUnique: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
 
@@ -23,6 +29,18 @@ describe('ContactsService', () => {
         findFirst: jest.fn(),
         update: jest.fn(),
       },
+      companyProfile: {
+        findUnique: jest.fn().mockResolvedValue({ defaultCurrencyCode: 'IRT' }),
+      },
+      currency: {
+        findUnique: jest.fn().mockResolvedValue({
+          code: 'IRT',
+          name: 'تومان ایران',
+          symbol: 'تومان',
+          decimals: 0,
+          isActive: true,
+        }),
+      },
     };
 
     mockTenantPrisma = {
@@ -33,7 +51,7 @@ describe('ContactsService', () => {
   });
 
   describe('create', () => {
-    it('creates a new contact with decimal fields and returns formatted contact', async () => {
+    it('creates a new contact with decimal string fields and returns formatted contact', async () => {
       const now = new Date();
       const mockCreated = {
         id: 'c1111111-1111-1111-1111-111111111111',
@@ -47,8 +65,10 @@ describe('ContactsService', () => {
         email: 'info@fooladmehr.ir',
         city: 'تبریز',
         address: 'شهرک صنعتی رجایی',
-        balanceToman: new Prisma.Decimal(0),
-        creditLimitToman: new Prisma.Decimal(500000000),
+        currencyCode: 'IRT',
+        currency: { decimals: 0 },
+        balance: new Prisma.Decimal(0),
+        creditLimit: new Prisma.Decimal(500000000),
         isActive: true,
         createdAt: now,
         updatedAt: now,
@@ -61,13 +81,15 @@ describe('ContactsService', () => {
         type: 'CUSTOMER',
         name: 'شرکت فولاد مهر',
         companyName: 'فولاد مهر تبریز',
-        creditLimitToman: 500000000,
+        currencyCode: 'IRT',
+        creditLimit: '500000000',
       });
 
       expect(mockPrisma.contact.create).toHaveBeenCalledTimes(1);
       expect(result.id).toBe(mockCreated.id);
-      expect(result.creditLimitToman).toBe(500000000);
-      expect(result.balanceToman).toBe(0);
+      expect(result.currencyCode).toBe('IRT');
+      expect(result.creditLimit).toBe('500000000');
+      expect(result.balance).toBe('0');
       expect(typeof result.createdAt).toBe('string');
     });
   });
@@ -88,8 +110,10 @@ describe('ContactsService', () => {
           email: null,
           city: null,
           address: null,
-          balanceToman: new Prisma.Decimal(0),
-          creditLimitToman: new Prisma.Decimal(0),
+          currencyCode: 'IRT',
+          currency: { decimals: 0 },
+          balance: new Prisma.Decimal(0),
+          creditLimit: new Prisma.Decimal(0),
           isActive: true,
           createdAt: now,
           updatedAt: now,

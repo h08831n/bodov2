@@ -33,8 +33,7 @@ import {
   SetMaintenanceDto,
   SetDomainDto,
 } from './dto/database-manager.dto';
-import { MasterAdminGuard } from '../admin/master-admin.guard';
-import { AdminAuditLogger, AdminAuditEntry } from '../admin/admin-audit.logger';
+import { MasterAdminGuard, AdminAuditLogger, AdminAuditEntry } from '../admin';
 import { DatabaseManagerService } from './database-manager.service';
 import { JobQueueService } from './job-queue.service';
 import { getEnv } from '../../config/env.config';

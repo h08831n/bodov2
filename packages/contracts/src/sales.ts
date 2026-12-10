@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  CurrencyCodeSchema,
+  DecimalStringSchema,
+  NonNegativeMoneyInputSchema,
+  NonNegativeWeightInputSchema,
+  PositiveQuantityInputSchema,
+} from './money.js';
 
 export const SaleOrderStageSchema = z.enum(['DRAFT', 'SENT', 'CONFIRMED', 'LOST', 'CANCELLED']);
 export type SaleOrderStage = z.infer<typeof SaleOrderStageSchema>;
@@ -9,12 +16,14 @@ export const SaleOrderLineSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
   productName: z.string(),
   mill: z.string(),
-  unit: z.string(),
-  quantity: z.string().or(z.number()),
-  unitPriceToman: z.string().or(z.number()),
-  taxPercent: z.string().or(z.number()),
-  totalPriceToman: z.string().or(z.number()),
-  allocatedQuantity: z.string().or(z.number()).default(0).optional(),
+  uomId: z.string().uuid(),
+  uomName: z.string().optional(),
+  quantity: DecimalStringSchema,
+  unitPrice: DecimalStringSchema,
+  taxPercent: DecimalStringSchema,
+  totalPrice: DecimalStringSchema,
+  weightKg: DecimalStringSchema.nullable().optional(),
+  allocatedQuantity: DecimalStringSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -24,10 +33,11 @@ export const CreateSaleOrderLineInputSchema = z.object({
   productId: z.string().uuid().optional(),
   productName: z.string().min(1, 'شرح کالا الزامی است'),
   mill: z.string().default(''),
-  unit: z.string().default('کیلوگرم'),
-  quantity: z.number().positive('مقدار کالا باید بیشتر از صفر باشد'),
-  unitPriceToman: z.number().nonnegative('قیمت واحد نمی‌تواند منفی باشد'),
+  uomId: z.string().uuid('شناسه واحد اندازه‌گیری الزامی است'),
+  quantity: PositiveQuantityInputSchema,
+  unitPrice: NonNegativeMoneyInputSchema,
   taxPercent: z.number().min(0).max(100).default(10),
+  weightKg: NonNegativeWeightInputSchema.nullable().optional(),
 });
 export type CreateSaleOrderLineInput = z.input<typeof CreateSaleOrderLineInputSchema>;
 
@@ -42,13 +52,15 @@ export const SaleOrderSchema = z.object({
   expiryDate: z.string().nullable().optional(),
   salespersonId: z.string().uuid().nullable().optional(),
   salespersonName: z.string().nullable().optional(),
-  subtotalToman: z.string().or(z.number()),
-  taxToman: z.string().or(z.number()),
-  freightToman: z.string().or(z.number()).default(0).optional(),
-  grandTotalToman: z.string().or(z.number()),
-  totalWeightKg: z.string().or(z.number()).default(0).optional(),
+  currencyCode: z.string(),
+  currencySymbol: z.string().optional(),
+  subtotal: DecimalStringSchema,
+  taxAmount: DecimalStringSchema,
+  freightAmount: DecimalStringSchema,
+  grandTotal: DecimalStringSchema,
+  totalWeightKg: DecimalStringSchema.nullable().optional(),
   shippingAddress: z.string().nullable().optional(),
-  portalToken: z.string().nullable().optional(),
+  hasPortalLink: z.boolean().optional(),
   lostReasonId: z.string().uuid().nullable().optional(),
   lostNotes: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
@@ -62,8 +74,10 @@ export type SaleOrder = z.infer<typeof SaleOrderSchema>;
 export const CreateSaleOrderInputSchema = z.object({
   customerId: z.string().uuid('شناسه مشتری الزامی است'),
   customerName: z.string().min(1, 'نام مشتری الزامی است'),
+  currencyCode: CurrencyCodeSchema.optional(),
   expiryDate: z.string().datetime().optional(),
-  freightToman: z.number().nonnegative('کرایه حمل نمی‌تواند منفی باشد').default(0).optional(),
+  freightAmount: NonNegativeMoneyInputSchema.optional().default('0'),
+  totalWeightKg: NonNegativeWeightInputSchema.nullable().optional(),
   shippingAddress: z.string().optional(),
   notes: z.string().optional(),
   lines: z
@@ -73,8 +87,10 @@ export const CreateSaleOrderInputSchema = z.object({
 export type CreateSaleOrderInput = z.input<typeof CreateSaleOrderInputSchema>;
 
 export const UpdateSaleOrderInputSchema = z.object({
+  currencyCode: CurrencyCodeSchema.optional(),
   expiryDate: z.string().datetime().optional(),
-  freightToman: z.number().nonnegative('کرایه حمل نمی‌تواند منفی باشد').optional(),
+  freightAmount: NonNegativeMoneyInputSchema.optional(),
+  totalWeightKg: NonNegativeWeightInputSchema.nullable().optional(),
   shippingAddress: z.string().optional(),
   notes: z.string().optional(),
   lines: z.array(CreateSaleOrderLineInputSchema).optional(),
@@ -91,8 +107,32 @@ export type TransitionStageInput = z.infer<typeof TransitionStageInputSchema>;
 export const SaleOrderListQuerySchema = z.object({
   stage: SaleOrderStageSchema.optional(),
   customerId: z.string().uuid().optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
   search: z.string().optional(),
   limit: z.coerce.number().min(1).max(100).default(50),
   cursor: z.string().optional(),
 });
 export type SaleOrderListQuery = z.infer<typeof SaleOrderListQuerySchema>;
+
+export const CreatePortalLinkInputSchema = z.object({
+  expiresInHours: z.number().int().min(1).max(720).default(168),
+});
+export type CreatePortalLinkInput = z.input<typeof CreatePortalLinkInputSchema>;
+
+export const PortalLinkCreatedSchema = z.object({
+  token: z.string(),
+  expiresAt: z.string(),
+});
+export type PortalLinkCreated = z.infer<typeof PortalLinkCreatedSchema>;
+
+export const SalesCurrencyReportItemSchema = z.object({
+  currencyCode: z.string(),
+  currencyName: z.string(),
+  currencySymbol: z.string(),
+  orderCount: z.number(),
+  subtotal: DecimalStringSchema,
+  taxAmount: DecimalStringSchema,
+  freightAmount: DecimalStringSchema,
+  grandTotal: DecimalStringSchema,
+});
+export type SalesCurrencyReportItem = z.infer<typeof SalesCurrencyReportItemSchema>;

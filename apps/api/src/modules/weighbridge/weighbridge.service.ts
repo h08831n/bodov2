@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, WeighbridgeSlip } from '@prisma/client';
-import { randomUUID } from 'crypto';
+import { newId } from '@bodo/utils';
 import { TenantPrismaService, TenantTransactionService } from '../../infra/tenancy';
 import {
   CreateWeighbridgeSlipInput,
@@ -44,6 +44,7 @@ export class WeighbridgeService {
 
       const slip = await this.prisma.weighbridgeSlip.create({
         data: {
+          id: newId(),
           slipNo,
           saleOrderId: data.saleOrderId ?? null,
           customerId: data.customerId ?? null,
@@ -262,7 +263,7 @@ export class WeighbridgeService {
     } else {
       await this.prisma.sequence.create({
         data: {
-          id: randomUUID(),
+          id: newId(),
           code,
           prefix,
           nextValue: 2n,

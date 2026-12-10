@@ -226,15 +226,15 @@ export const OfficialInvoiceModal: React.FC<OfficialInvoiceModalProps> = ({ orde
                       تعداد/مقدار
                     </th>
                     <th className="p-2 border-l border-slate-300 dark:border-slate-700 text-left">
-                      مبلغ واحد (تومان)
+                      مبلغ واحد ({invoice.currencyName})
                     </th>
                     <th className="p-2 border-l border-slate-300 dark:border-slate-700 text-left">
-                      مبلغ کل (تومان)
+                      مبلغ کل ({invoice.currencyName})
                     </th>
                     <th className="p-2 border-l border-slate-300 dark:border-slate-700 text-center">
-                      مالیات (۱۰٪)
+                      مالیات
                     </th>
-                    <th className="p-2 text-left">جمع کل با مالیات (تومان)</th>
+                    <th className="p-2 text-left">جمع کل با مالیات ({invoice.currencyName})</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-700 font-mono">
@@ -244,7 +244,7 @@ export const OfficialInvoiceModal: React.FC<OfficialInvoiceModalProps> = ({ orde
                         {line.rowNo}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 text-slate-500">
-                        {line.code}
+                        {line.code || '—'}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 font-sans font-bold">
                         {line.description}
@@ -256,19 +256,19 @@ export const OfficialInvoiceModal: React.FC<OfficialInvoiceModalProps> = ({ orde
                         {line.unit}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 text-center font-bold">
-                        {line.quantity.toLocaleString('fa-IR')}
+                        {line.quantity}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 text-left">
-                        {line.unitPriceToman.toLocaleString('fa-IR')}
+                        {line.unitPrice}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 text-left">
-                        {line.subtotalToman.toLocaleString('fa-IR')}
+                        {line.subtotal}
                       </td>
                       <td className="p-2 border-l border-slate-200 dark:border-slate-700 text-left">
-                        {line.taxToman.toLocaleString('fa-IR')}
+                        {line.taxAmount}
                       </td>
                       <td className="p-2 text-left font-bold text-slate-900 dark:text-slate-100">
-                        {line.totalPriceToman.toLocaleString('fa-IR')}
+                        {line.totalPrice}
                       </td>
                     </tr>
                   ))}
@@ -279,24 +279,24 @@ export const OfficialInvoiceModal: React.FC<OfficialInvoiceModalProps> = ({ orde
                       colSpan={5}
                       className="p-2 border-l border-slate-300 dark:border-slate-700 text-left font-sans"
                     >
-                      جمع مقادیر / تناژ کل:
+                      جمع کل / وزن:
                     </td>
                     <td className="p-2 border-l border-slate-300 dark:border-slate-700 text-center text-amber-700 dark:text-amber-400 font-bold">
-                      {invoice.totals.totalWeightKg.toLocaleString('fa-IR')} کیلوگرم
+                      {invoice.totals.totalWeightKg
+                        ? `${invoice.totals.totalWeightKg} کیلوگرم`
+                        : invoice.totals.totalQuantity}
                     </td>
                     <td className="p-2 border-l border-slate-300 dark:border-slate-700 text-left font-sans text-slate-500">
                       جمع اقلام:
                     </td>
                     <td className="p-2 border-l border-slate-300 dark:border-slate-700 text-left">
-                      {invoice.totals.subtotalToman.toLocaleString('fa-IR')}
+                      {invoice.totals.subtotal}
                     </td>
                     <td className="p-2 border-l border-slate-300 dark:border-slate-700 text-left">
-                      {invoice.totals.taxToman.toLocaleString('fa-IR')}
+                      {invoice.totals.taxAmount}
                     </td>
                     <td className="p-2 text-left text-emerald-600 dark:text-emerald-400 text-xs">
-                      {(invoice.totals.subtotalToman + invoice.totals.taxToman).toLocaleString(
-                        'fa-IR',
-                      )}
+                      {invoice.totals.grandTotal}
                     </td>
                   </tr>
                 </tfoot>
@@ -319,28 +319,29 @@ export const OfficialInvoiceModal: React.FC<OfficialInvoiceModalProps> = ({ orde
                 <div className="flex justify-between items-center text-slate-600 dark:text-slate-400">
                   <span>مجموع ارزش ناخالص کالا:</span>
                   <span className="font-mono font-bold">
-                    {invoice.totals.subtotalToman.toLocaleString('fa-IR')} تومان
+                    {invoice.totals.subtotal} {invoice.currencyName}
                   </span>
                 </div>
                 <div className="flex justify-between items-center text-slate-600 dark:text-slate-400">
-                  <span>مالیات و عوارض بر ارزش افزوده (۱۰٪):</span>
+                  <span>مالیات و عوارض بر ارزش افزوده:</span>
                   <span className="font-mono">
-                    {invoice.totals.taxToman.toLocaleString('fa-IR')} تومان
+                    {invoice.totals.taxAmount} {invoice.currencyName}
                   </span>
                 </div>
-                {invoice.totals.freightToman > 0 && (
-                  <div className="flex justify-between items-center text-sky-700 dark:text-sky-400 font-medium">
-                    <span>کرایه حمل باربری:</span>
-                    <span className="font-mono font-bold">
-                      {invoice.totals.freightToman.toLocaleString('fa-IR')} تومان
-                    </span>
-                  </div>
-                )}
+                {invoice.totals.freightAmount !== '0' &&
+                  invoice.totals.freightAmount !== '0.00' && (
+                    <div className="flex justify-between items-center text-sky-700 dark:text-sky-400 font-medium">
+                      <span>کرایه حمل باربری:</span>
+                      <span className="font-mono font-bold">
+                        {invoice.totals.freightAmount} {invoice.currencyName}
+                      </span>
+                    </div>
+                  )}
                 <div className="h-px bg-slate-300 dark:bg-slate-700" />
                 <div className="flex justify-between items-center font-bold text-xs pt-1">
                   <span>مبلغ نهایی قابل پرداخت:</span>
                   <span className="font-mono text-emerald-600 dark:text-emerald-400 text-sm">
-                    {invoice.totals.grandTotalToman.toLocaleString('fa-IR')} تومان
+                    {invoice.totals.grandTotal} {invoice.currencyName}
                   </span>
                 </div>
                 <div className="text-[10px] text-slate-500 pt-1 font-bold">

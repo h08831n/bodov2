@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../infra/tenancy';
-import { PortalOrderView, PortalCompanyInfo } from '@bodo/contracts';
-import { SaleOrderLine } from '@prisma/client';
+import { formatDecimalTrimmed, formatMoney } from '../../common/money';
+import { hashShareToken, isPlausibleShareToken } from '../../common/security/share-token.util';
 
 @Injectable()
 export class PortalService {
@@ -11,40 +12,59 @@ export class PortalService {
     return this.tenantPrisma.client;
   }
 
-  async getOrderByTokenOrId(identifier: string): Promise<PortalOrderView> {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      identifier,
-    );
+  /**
+   * Resolves a customer-facing order strictly by cryptographically random portal token (>=32 bytes).
+   * Returns a uniform 404 for any malformed, unknown, expired, or revoked token,
+   * and returns only minimal fields with zero internal database IDs.
+   */
+  async getOrderByToken(rawToken: string) {
+    if (!isPlausibleShareToken(rawToken)) {
+      throw new NotFoundException('پیش‌فاکتور یا سفارش مورد نظر یافت نشد');
+    }
+
+    const tokenHash = hashShareToken(rawToken);
+    const now = new Date();
 
     const order = await this.prisma.saleOrder.findFirst({
       where: {
         deletedAt: null,
-        OR: [
-          ...(isUuid ? [{ id: identifier }] : []),
-          { portalToken: identifier },
-          { quotationNo: identifier },
-          { orderNo: identifier },
-        ],
+        portalTokenHash: tokenHash,
+        portalTokenRevokedAt: null,
+        OR: [{ portalTokenExpiresAt: null }, { portalTokenExpiresAt: { gt: now } }],
       },
       include: {
         lines: {
           orderBy: { createdAt: 'asc' },
+          include: { uom: { select: { name: true } } },
         },
+        currency: { select: { code: true, symbol: true, decimals: true } },
+        weighbridgeSlips: { where: { deletedAt: null }, select: { netWeightKg: true } },
       },
     });
 
     if (!order) {
-      throw new NotFoundException('پیش‌فاکتور یا سفارش مورد نظر در پورتال مشتریان یافت نشد');
+      throw new NotFoundException('پیش‌فاکتور یا سفارش مورد نظر یافت نشد');
     }
 
-    const companyInfo: PortalCompanyInfo = {
-      name: 'بازرگانی آهن و مقاطع فولادی',
-      phone: '۰۲۱-۵۴۰۱۹۰۰۰',
-      address: 'تهران، بازار آهن شادآباد، مجتمع تجاری ۱۱۰، پلاک ۴۲',
-    };
+    const profile = await this.prisma.companyProfile.findUnique({
+      where: { id: 1 },
+      select: { name: true, phone: true, address: true },
+    });
+
+    const decimals = order.currency?.decimals ?? 0;
+
+    let effectiveWeightKg: Prisma.Decimal | null = order.totalWeightKg;
+    if (order.weighbridgeSlips.length > 0) {
+      let wbSum = new Prisma.Decimal(0);
+      for (const slip of order.weighbridgeSlips) {
+        wbSum = wbSum.plus(slip.netWeightKg);
+      }
+      if (wbSum.gt(0)) {
+        effectiveWeightKg = wbSum;
+      }
+    }
 
     return {
-      id: order.id,
       quotationNo: order.quotationNo,
       orderNo: order.orderNo,
       stage: order.stage,
@@ -55,30 +75,29 @@ export class PortalService {
           ? order.expiryDate.toISOString()
           : order.expiryDate
         : null,
-      salespersonName: order.salespersonName,
       shippingAddress: order.shippingAddress,
-      totalWeightKg: Number(order.totalWeightKg ?? 0),
-      subtotalToman: Number(order.subtotalToman),
-      taxToman: Number(order.taxToman),
-      freightToman: Number(order.freightToman ?? 0),
-      grandTotalToman: Number(order.grandTotalToman),
+      currencyCode: order.currencyCode,
+      currencySymbol: order.currency?.symbol ?? order.currencyCode,
+      totalWeightKg: formatDecimalTrimmed(effectiveWeightKg),
+      subtotal: formatMoney(order.subtotal, decimals),
+      taxAmount: formatMoney(order.taxAmount, decimals),
+      freightAmount: formatMoney(order.freightAmount, decimals),
+      grandTotal: formatMoney(order.grandTotal, decimals),
       notes: order.notes,
-      lines: order.lines.map((line: SaleOrderLine) => ({
-        id: line.id,
-        orderId: line.orderId,
-        productId: line.productId,
+      lines: order.lines.map((line) => ({
         productName: line.productName,
         mill: line.mill,
-        unit: line.unit,
-        quantity: Number(line.quantity),
-        unitPriceToman: Number(line.unitPriceToman),
-        taxPercent: Number(line.taxPercent),
-        totalPriceToman: Number(line.totalPriceToman),
-        allocatedQuantity: Number(line.allocatedQuantity),
-        createdAt: line.createdAt instanceof Date ? line.createdAt.toISOString() : line.createdAt,
-        updatedAt: line.updatedAt instanceof Date ? line.updatedAt.toISOString() : line.updatedAt,
+        uomName: line.uom?.name ?? '',
+        quantity: line.quantity.toString(),
+        unitPrice: formatMoney(line.unitPrice, decimals),
+        taxPercent: line.taxPercent.toString(),
+        totalPrice: formatMoney(line.totalPrice, decimals),
       })),
-      companyInfo,
+      companyInfo: {
+        name: profile?.name || '',
+        phone: profile?.phone || undefined,
+        address: profile?.address || undefined,
+      },
     };
   }
 }

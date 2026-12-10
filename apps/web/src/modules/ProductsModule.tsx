@@ -1,21 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { Button, Badge, Card, SmartButton, Chatter, type ChatterMessage } from '@bodo/ui';
 import { api } from '../api/client';
-import type { ProductCategoryType } from '@bodo/contracts';
+import type { ProductCategoryType, Uom } from '@bodo/contracts';
 import {
   Package,
   TrendingUp,
-  ShoppingCart,
-  Truck,
   Plus,
   Search,
   LayoutGrid,
   List,
   ArrowRight,
   Printer,
-  RotateCw,
   Building2,
-  Boxes,
   Check,
   Save,
   Trash2,
@@ -31,13 +27,15 @@ export interface Odoo17Product {
   mill: string;
   standard: string;
   size: string;
-  allowedUnits: string[];
-  defaultUnit: string;
-  pricePerKgToman: number;
-  stockKg: number;
+  defaultSalesUomId: string;
+  defaultUnitName: string;
+  allowedSalesUomIds: string[];
+  allowedUnitNames: string[];
+  currencyCode: string;
+  salesPrice: string;
+  priceExtra: string;
   type: 'STORABLE' | 'CONSUMABLE' | 'SERVICE';
   invoicingPolicy: 'ORDERED' | 'DELIVERED';
-  costPriceToman: number;
   purchaseUom: string;
   canBeSold: boolean;
   canBePurchased: boolean;
@@ -45,22 +43,20 @@ export interface Odoo17Product {
   descriptionSale?: string;
   weightKg?: number;
   routes: string[];
-  forecastedKg: number;
-  soldQtyKg: number;
-  purchasedQtyKg: number;
   attributes: Array<{ name: string; values: string[] }>;
   suppliers: Array<{
     id: string;
     vendorName: string;
     minQuantity: number;
-    priceToman: number;
-    currency: string;
+    price: string;
+    currencyCode: string;
     leadTimeDays: number;
   }>;
 }
 
 export const ProductsModule: React.FC = () => {
   const [products, setProducts] = useState<Odoo17Product[]>([]);
+  const [uoms, setUoms] = useState<Uom[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedProduct, setSelectedProduct] = useState<Odoo17Product | null>(null);
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
@@ -81,10 +77,10 @@ export const ProductsModule: React.FC = () => {
     mill: 'ذوب آهن اصفهان',
     standard: 'A3',
     size: '16',
-    defaultUnit: 'کیلوگرم',
-    pricePerKgToman: 28500,
-    costPriceToman: 27100,
-    stockKg: 10000,
+    defaultSalesUomId: '',
+    allowedSalesUomIds: [] as string[],
+    currencyCode: 'IRT',
+    salesPrice: '28500',
     barcode: '',
     descriptionSale: 'تحویل درب انبار یا بارگیری مستقیم از کارخانه همراه با گواهینامه آنالیز کیفی.',
   });
@@ -94,11 +90,22 @@ export const ProductsModule: React.FC = () => {
   const loadProducts = async () => {
     setIsLoading(true);
     try {
-      const data = await api.products.list();
+      const [data, fetchedUoms] = await Promise.all([
+        api.products.list(),
+        uoms.length === 0 ? api.products.listUoms() : Promise.resolve(uoms),
+      ]);
+      if (uoms.length === 0 && fetchedUoms.length > 0) {
+        setUoms(fetchedUoms);
+        const defaultUom = fetchedUoms.find((u) => u.name === 'کیلوگرم') ?? fetchedUoms[0]!;
+        setNewForm((prev) => ({
+          ...prev,
+          defaultSalesUomId: prev.defaultSalesUomId || defaultUom.id,
+          allowedSalesUomIds:
+            prev.allowedSalesUomIds.length > 0 ? prev.allowedSalesUomIds : [defaultUom.id],
+        }));
+      }
       if (data && Array.isArray(data)) {
         const mapped: Odoo17Product[] = data.map((p) => {
-          const basePrice = Number(p.pricePerKgToman) || 0;
-          const baseStock = Number(p.stockKg) || 0;
           const cat = (p.category?.toLowerCase() || 'rebar') as Odoo17Product['category'];
           return {
             id: p.id,
@@ -108,13 +115,17 @@ export const ProductsModule: React.FC = () => {
             mill: p.mill || 'ذوب آهن اصفهان',
             standard: p.standard || 'A3',
             size: p.size || '16',
-            allowedUnits: p.allowedUnits || ['کیلوگرم', 'شاخه', 'بندل', 'تن'],
-            defaultUnit: p.defaultUnit || 'کیلوگرم',
-            pricePerKgToman: basePrice,
-            stockKg: baseStock,
+            defaultSalesUomId: p.defaultSalesUomId,
+            defaultUnitName: p.defaultSalesUom?.name || 'کیلوگرم',
+            allowedSalesUomIds: p.allowedSalesUomIds || [p.defaultSalesUomId],
+            allowedUnitNames: p.allowedSalesUoms?.map((u) => u.name) || [
+              p.defaultSalesUom?.name || 'کیلوگرم',
+            ],
+            currencyCode: p.currencyCode || 'IRT',
+            salesPrice: p.salesPrice || '0',
+            priceExtra: p.priceExtra || '0',
             type: 'STORABLE',
             invoicingPolicy: 'ORDERED',
-            costPriceToman: Math.round(basePrice * 0.95),
             purchaseUom: 'تن',
             canBeSold: true,
             canBePurchased: true,
@@ -122,24 +133,12 @@ export const ProductsModule: React.FC = () => {
             descriptionSale: `تحویل درب کارخانه ${p.mill || ''} یا انبار تهران، دارای برگه آنالیز آزمایشگاهی.`,
             weightKg: cat === 'rebar' ? 1.58 : 24.5,
             routes: ['خرید از کارخانه', 'ارسال مستقیم (Dropship)'],
-            forecastedKg: Number(p.forecastedKg || baseStock),
-            soldQtyKg: Number(p.soldQtyKg || 0),
-            purchasedQtyKg: Number(p.purchasedQtyKg || baseStock),
             attributes: [
               { name: 'کارخانه سازنده', values: [p.mill || 'ذوب آهن اصفهان'] },
               { name: 'استاندارد نورد', values: [p.standard || 'A3'] },
               { name: 'سایز / ضخامت', values: [p.size || '16'] },
             ],
-            suppliers: [
-              {
-                id: 'sup-1',
-                vendorName: p.mill || 'تأمین‌کننده اصلی',
-                minQuantity: 20000,
-                priceToman: Math.round(basePrice * 0.95),
-                currency: 'تومان',
-                leadTimeDays: 2,
-              },
-            ],
+            suppliers: [],
           };
         });
         setProducts(mapped);
@@ -154,30 +153,6 @@ export const ProductsModule: React.FC = () => {
   useEffect(() => {
     loadProducts();
   }, []);
-
-  // Fetch metrics when product is selected
-  useEffect(() => {
-    if (!selectedProduct) return;
-    api.products
-      .getMetrics(selectedProduct.id)
-      .then((metrics) => {
-        if (!metrics) return;
-        setSelectedProduct((prev) =>
-          prev && prev.id === selectedProduct.id
-            ? {
-                ...prev,
-                stockKg: metrics.onHandKg,
-                forecastedKg: metrics.forecastedKg,
-                soldQtyKg: metrics.soldQtyKg,
-                purchasedQtyKg: metrics.purchasedQtyKg,
-              }
-            : prev,
-        );
-      })
-      .catch(() => {
-        // Keep current product metrics
-      });
-  }, [selectedProduct?.id]);
 
   const handleSendMessage = (content: string, type: 'note' | 'activity') => {
     if (!selectedProduct) return;
@@ -203,9 +178,10 @@ export const ProductsModule: React.FC = () => {
         mill: selectedProduct.mill,
         standard: selectedProduct.standard,
         size: selectedProduct.size,
-        defaultUnit: selectedProduct.defaultUnit,
-        pricePerKgToman: selectedProduct.pricePerKgToman,
-        stockKg: selectedProduct.stockKg,
+        defaultSalesUomId: selectedProduct.defaultSalesUomId,
+        allowedSalesUomIds: selectedProduct.allowedSalesUomIds,
+        currencyCode: selectedProduct.currencyCode,
+        salesPrice: selectedProduct.salesPrice,
         barcode: selectedProduct.barcode,
       });
       setSaveSuccess(true);
@@ -239,6 +215,7 @@ export const ProductsModule: React.FC = () => {
 
     setIsSaving(true);
     try {
+      const defaultUomId = newForm.defaultSalesUomId || uoms[0]?.id || '';
       const created = await api.products.create({
         code: newForm.code.trim(),
         name: newForm.name.trim(),
@@ -246,16 +223,15 @@ export const ProductsModule: React.FC = () => {
         mill: newForm.mill.trim(),
         standard: newForm.standard.trim(),
         size: newForm.size.trim(),
-        defaultUnit: newForm.defaultUnit,
-        allowedUnits: ['کیلوگرم', 'شاخه', 'بندل', 'تن'],
-        pricePerKgToman: Number(newForm.pricePerKgToman) || 0,
-        stockKg: Number(newForm.stockKg) || 0,
+        defaultSalesUomId: defaultUomId,
+        allowedSalesUomIds:
+          newForm.allowedSalesUomIds.length > 0 ? newForm.allowedSalesUomIds : [defaultUomId],
+        currencyCode: newForm.currencyCode,
+        salesPrice: newForm.salesPrice || '0',
         barcode: newForm.barcode.trim() || undefined,
       });
 
       const catLower = (created.category?.toLowerCase() || 'rebar') as Odoo17Product['category'];
-      const basePrice = Number(created.pricePerKgToman) || 0;
-      const baseStock = Number(created.stockKg) || 0;
 
       const newProductItem: Odoo17Product = {
         id: created.id,
@@ -265,13 +241,15 @@ export const ProductsModule: React.FC = () => {
         mill: created.mill || newForm.mill,
         standard: created.standard || newForm.standard,
         size: created.size || newForm.size,
-        allowedUnits: ['کیلوگرم', 'شاخه', 'بندل', 'تن'],
-        defaultUnit: created.defaultUnit || 'کیلوگرم',
-        pricePerKgToman: basePrice,
-        stockKg: baseStock,
+        defaultSalesUomId: created.defaultSalesUomId,
+        defaultUnitName: created.defaultSalesUom?.name || 'کیلوگرم',
+        allowedSalesUomIds: created.allowedSalesUomIds,
+        allowedUnitNames: created.allowedSalesUoms?.map((u) => u.name) || ['کیلوگرم'],
+        currencyCode: created.currencyCode,
+        salesPrice: created.salesPrice,
+        priceExtra: created.priceExtra,
         type: 'STORABLE',
         invoicingPolicy: 'ORDERED',
-        costPriceToman: Number(newForm.costPriceToman) || Math.round(basePrice * 0.95),
         purchaseUom: 'تن',
         canBeSold: true,
         canBePurchased: true,
@@ -279,30 +257,19 @@ export const ProductsModule: React.FC = () => {
         descriptionSale: newForm.descriptionSale,
         weightKg: catLower === 'rebar' ? 1.58 : 24.5,
         routes: ['خرید از کارخانه', 'ارسال مستقیم (Dropship)'],
-        forecastedKg: baseStock,
-        soldQtyKg: 0,
-        purchasedQtyKg: baseStock,
         attributes: [
           { name: 'کارخانه سازنده', values: [created.mill || newForm.mill] },
           { name: 'استاندارد نورد', values: [created.standard || newForm.standard] },
           { name: 'سایز / ضخامت', values: [created.size || newForm.size] },
         ],
-        suppliers: [
-          {
-            id: 'sup-1',
-            vendorName: created.mill || newForm.mill,
-            minQuantity: 20000,
-            priceToman: Number(newForm.costPriceToman) || Math.round(basePrice * 0.95),
-            currency: 'تومان',
-            leadTimeDays: 2,
-          },
-        ],
+        suppliers: [],
       };
 
       setProducts([newProductItem, ...products]);
       setSelectedProduct(newProductItem);
       setShowCreateModal(false);
       // Reset form
+      const resetUomId = uoms.find((u) => u.name === 'کیلوگرم')?.id || uoms[0]?.id || '';
       setNewForm({
         code: '',
         name: '',
@@ -310,10 +277,10 @@ export const ProductsModule: React.FC = () => {
         mill: 'ذوب آهن اصفهان',
         standard: 'A3',
         size: '16',
-        defaultUnit: 'کیلوگرم',
-        pricePerKgToman: 28500,
-        costPriceToman: 27100,
-        stockKg: 10000,
+        defaultSalesUomId: resetUomId,
+        allowedSalesUomIds: resetUomId ? [resetUomId] : [],
+        currencyCode: 'IRT',
+        salesPrice: '28500',
         barcode: '',
         descriptionSale:
           'تحویل درب انبار یا بارگیری مستقیم از کارخانه همراه با گواهینامه آنالیز کیفی.',
@@ -372,38 +339,6 @@ export const ProductsModule: React.FC = () => {
             >
               <Save className="w-4 h-4" />
               <span>ذخیره تغییرات</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const add = prompt(
-                  'مقدار تغییر موجودی به کیلوگرم را وارد کنید (مثبت برای افزایش، منفی برای کاهش):',
-                  '5000',
-                );
-                if (add) {
-                  const qty = Number(add);
-                  if (!isNaN(qty)) {
-                    const newStock = Math.max(0, selectedProduct.stockKg + qty);
-                    api.products
-                      .update(selectedProduct.id, { stockKg: newStock })
-                      .then(() => {
-                        const updated = {
-                          ...selectedProduct,
-                          stockKg: newStock,
-                          forecastedKg: newStock,
-                        };
-                        setSelectedProduct(updated);
-                        setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-                      })
-                      .catch((err) => alert(`خطا در بروزرسانی موجودی: ${(err as Error).message}`));
-                  }
-                }
-              }}
-              className="gap-1.5 text-xs text-blue-600 border-blue-200 dark:border-blue-900/50 hover:bg-blue-50 dark:hover:bg-blue-950/30"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>بروزرسانی موجودی انبار</span>
             </Button>
             <Button
               variant="outline"
@@ -475,47 +410,12 @@ export const ProductsModule: React.FC = () => {
               </div>
             </div>
 
-            {/* نوار Smart Buttons Odoo 17 */}
+            {/* نوار Smart Buttons (واحدهای فروش مجاز) */}
             <div className="flex flex-wrap items-center gap-2 self-start">
               <SmartButton
-                count={`${(selectedProduct.stockKg / 1000).toLocaleString('fa-IR')} تن`}
-                label="موجودی در دست"
-                icon={<Boxes className="w-4 h-4 text-emerald-600" />}
-                onClick={() =>
-                  alert(
-                    `موجودی دقیق انبار: ${selectedProduct.stockKg.toLocaleString('fa-IR')} کیلوگرم`,
-                  )
-                }
-              />
-              <SmartButton
-                count={`${(selectedProduct.forecastedKg / 1000).toLocaleString('fa-IR')} تن`}
-                label="پیش‌بینی موجودی"
+                count={selectedProduct.defaultUnitName}
+                label="واحد فروش پیش‌فرض"
                 icon={<TrendingUp className="w-4 h-4 text-blue-600" />}
-                onClick={() =>
-                  alert(
-                    `پیش‌بینی با در نظر گرفتن سفارش‌ها: ${selectedProduct.forecastedKg.toLocaleString('fa-IR')} کیلوگرم`,
-                  )
-                }
-              />
-              <SmartButton
-                count={`${(selectedProduct.soldQtyKg / 1000).toLocaleString('fa-IR')} تن`}
-                label="فروخته‌شده"
-                icon={<ShoppingCart className="w-4 h-4 text-amber-600" />}
-                onClick={() =>
-                  alert(
-                    `کل فروش تحقق‌یافته: ${selectedProduct.soldQtyKg.toLocaleString('fa-IR')} کیلوگرم`,
-                  )
-                }
-              />
-              <SmartButton
-                count={`${(selectedProduct.purchasedQtyKg / 1000).toLocaleString('fa-IR')} تن`}
-                label="خریداری‌شده"
-                icon={<Truck className="w-4 h-4 text-purple-600" />}
-                onClick={() =>
-                  alert(
-                    `کل خرید محقق‌شده: ${selectedProduct.purchasedQtyKg.toLocaleString('fa-IR')} کیلوگرم`,
-                  )
-                }
               />
             </div>
           </div>
@@ -630,76 +530,88 @@ export const ProductsModule: React.FC = () => {
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      واحد اندازه‌گیری فروش / انبار (Unit of Measure)
+                      واحد فروش پیش‌فرض
                     </label>
-                    <input
-                      type="text"
-                      value={selectedProduct.defaultUnit}
+                    <select
+                      value={selectedProduct.defaultSalesUomId}
                       onChange={(e) => {
-                        const updated = { ...selectedProduct, defaultUnit: e.target.value };
-                        setSelectedProduct(updated);
+                        const nextUom = uoms.find((u) => u.id === e.target.value);
+                        const nextAllowed = Array.from(
+                          new Set([e.target.value, ...selectedProduct.allowedSalesUomIds]),
+                        );
+                        setSelectedProduct({
+                          ...selectedProduct,
+                          defaultSalesUomId: e.target.value,
+                          defaultUnitName: nextUom?.name || selectedProduct.defaultUnitName,
+                          allowedSalesUomIds: nextAllowed,
+                        });
                       }}
                       className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
-                    />
+                    >
+                      {uoms.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.categoryName || ''})
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      واحد اندازه‌گیری خرید (Purchase UoM)
+                      واحدهای مجاز فروش (می‌تواند از دسته‌های مختلف باشد)
                     </label>
-                    <input
-                      type="text"
-                      value={selectedProduct.purchaseUom}
-                      onChange={(e) => {
-                        const updated = { ...selectedProduct, purchaseUom: e.target.value };
-                        setSelectedProduct(updated);
-                      }}
-                      className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
-                    />
+                    <div className="flex flex-wrap gap-2">
+                      {uoms.map((u) => {
+                        const checked = selectedProduct.allowedSalesUomIds.includes(u.id);
+                        return (
+                          <label
+                            key={u.id}
+                            className="flex items-center gap-1.5 text-xs bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={u.id === selectedProduct.defaultSalesUomId}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...selectedProduct.allowedSalesUomIds, u.id]
+                                  : selectedProduct.allowedSalesUomIds.filter((id) => id !== u.id);
+                                setSelectedProduct({
+                                  ...selectedProduct,
+                                  allowedSalesUomIds: next,
+                                });
+                              }}
+                            />
+                            <span>{u.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
-                {/* ستون دوم: قیمت‌ها و مالیات */}
+                {/* ستون دوم: قیمت پایه */}
                 <div className="space-y-4 text-sm">
                   <div>
                     <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      قیمت فروش به مشتری (Sales Price) — هر کیلوگرم
+                      قیمت فروش پایه ({selectedProduct.currencyCode})
                     </label>
                     <div className="relative">
                       <input
-                        type="number"
-                        value={selectedProduct.pricePerKgToman}
+                        type="text"
+                        inputMode="decimal"
+                        value={selectedProduct.salesPrice}
                         onChange={(e) => {
-                          const updated = {
+                          setSelectedProduct({
                             ...selectedProduct,
-                            pricePerKgToman: Number(e.target.value) || 0,
-                          };
-                          setSelectedProduct(updated);
+                            salesPrice: e.target.value,
+                          });
                         }}
                         className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 pl-16 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500 font-mono font-bold"
                       />
-                      <span className="absolute left-3 top-2.5 text-xs text-slate-400">تومان</span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      بهای تمام‌شده / قیمت خرید (Cost Price)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        value={selectedProduct.costPriceToman}
-                        onChange={(e) => {
-                          const updated = {
-                            ...selectedProduct,
-                            costPriceToman: Number(e.target.value) || 0,
-                          };
-                          setSelectedProduct(updated);
-                        }}
-                        className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 pl-16 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500 font-mono"
-                      />
-                      <span className="absolute left-3 top-2.5 text-xs text-slate-400">تومان</span>
+                      <span className="absolute left-3 top-2.5 text-xs text-slate-400">
+                        {selectedProduct.currencyCode}
+                      </span>
                     </div>
                   </div>
 
@@ -828,14 +740,14 @@ export const ProductsModule: React.FC = () => {
                     size="sm"
                     onClick={() => {
                       const vendor = prompt('نام کارخانه یا تأمین‌کننده:', 'فولاد مبارکه اصفهان');
-                      const price = prompt('نرخ خرید هر کیلوگرم (تومان):', '27400');
+                      const price = prompt('نرخ خرید:', '27400');
                       if (vendor && price) {
                         const newSup = {
                           id: `sup-${Date.now()}`,
                           vendorName: vendor,
                           minQuantity: 25000,
-                          priceToman: Number(price) || 0,
-                          currency: 'تومان',
+                          price,
+                          currencyCode: selectedProduct.currencyCode,
                           leadTimeDays: 2,
                         };
                         const updated = {
@@ -877,7 +789,7 @@ export const ProductsModule: React.FC = () => {
                             {(sup.minQuantity / 1000).toLocaleString('fa-IR')} تن
                           </td>
                           <td className="py-3 px-4 font-mono font-bold text-blue-600 dark:text-blue-400">
-                            {sup.priceToman.toLocaleString('fa-IR')} {sup.currency}
+                            {sup.price} {sup.currencyCode}
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-500">
                             {sup.leadTimeDays} روز کاری
@@ -1175,20 +1087,14 @@ export const ProductsModule: React.FC = () => {
 
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-xs">
                 <div>
-                  <span className="text-slate-400 block text-[10px]">قیمت فروش:</span>
+                  <span className="text-slate-400 block text-[10px]">قیمت پایه:</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                    {product.pricePerKgToman.toLocaleString('fa-IR')} ت
+                    {product.salesPrice} {product.currencyCode}
                   </span>
                 </div>
                 <div className="text-left">
-                  <span className="text-slate-400 block text-[10px]">موجودی در دست:</span>
-                  <span
-                    className={`font-mono font-bold ${
-                      product.stockKg > 0 ? 'text-emerald-600' : 'text-rose-500'
-                    }`}
-                  >
-                    {(product.stockKg / 1000).toLocaleString('fa-IR')} تن
-                  </span>
+                  <span className="text-slate-400 block text-[10px]">واحد فروش پیش‌فرض:</span>
+                  <span className="font-bold text-emerald-600">{product.defaultUnitName}</span>
                 </div>
               </div>
             </Card>
@@ -1203,11 +1109,9 @@ export const ProductsModule: React.FC = () => {
                 <th className="py-3 px-4">رفرنس داخلی</th>
                 <th className="py-3 px-4">نام کالا</th>
                 <th className="py-3 px-4">کارخانه / منشأ</th>
-                <th className="py-3 px-4">قیمت فروش (تومان)</th>
-                <th className="py-3 px-4">بهای تمام‌شده (تومان)</th>
-                <th className="py-3 px-4">موجودی در دست</th>
-                <th className="py-3 px-4">پیش‌بینی موجودی</th>
-                <th className="py-3 px-4">واحد سنجش</th>
+                <th className="py-3 px-4">قیمت فروش پایه</th>
+                <th className="py-3 px-4">واحد پیش‌فرض</th>
+                <th className="py-3 px-4">واحدهای مجاز</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1225,18 +1129,12 @@ export const ProductsModule: React.FC = () => {
                   </td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{product.mill}</td>
                   <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-slate-100">
-                    {product.pricePerKgToman.toLocaleString('fa-IR')}
+                    {product.salesPrice} {product.currencyCode}
                   </td>
-                  <td className="py-3 px-4 font-mono text-slate-500">
-                    {product.costPriceToman.toLocaleString('fa-IR')}
+                  <td className="py-3 px-4 text-slate-500">{product.defaultUnitName}</td>
+                  <td className="py-3 px-4 text-slate-500">
+                    {product.allowedUnitNames.join('، ')}
                   </td>
-                  <td className="py-3 px-4 font-mono font-bold text-emerald-600">
-                    {(product.stockKg / 1000).toLocaleString('fa-IR')} تن
-                  </td>
-                  <td className="py-3 px-4 font-mono text-blue-600">
-                    {(product.forecastedKg / 1000).toLocaleString('fa-IR')} تن
-                  </td>
-                  <td className="py-3 px-4 text-slate-500">{product.defaultUnit}</td>
                 </tr>
               ))}
             </tbody>
@@ -1370,67 +1268,62 @@ export const ProductsModule: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    واحد سنجش مبنا
+                    واحد فروش پیش‌فرض
                   </label>
                   <select
-                    value={newForm.defaultUnit}
-                    onChange={(e) => setNewForm({ ...newForm, defaultUnit: e.target.value })}
+                    value={newForm.defaultSalesUomId}
+                    onChange={(e) =>
+                      setNewForm({
+                        ...newForm,
+                        defaultSalesUomId: e.target.value,
+                        allowedSalesUomIds: Array.from(
+                          new Set([e.target.value, ...newForm.allowedSalesUomIds]),
+                        ),
+                      })
+                    }
                     className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                   >
-                    <option value="کیلوگرم">کیلوگرم</option>
-                    <option value="شاخه">شاخه</option>
-                    <option value="بندل">بندل</option>
-                    <option value="تن">تن</option>
+                    {uoms.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    موجودی اولیه انبار (کیلوگرم)
+                    ارز قیمت پایه
                   </label>
-                  <input
-                    type="number"
-                    value={newForm.stockKg}
-                    onChange={(e) =>
-                      setNewForm({ ...newForm, stockKg: Number(e.target.value) || 0 })
-                    }
-                    className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
-                  />
+                  <select
+                    value={newForm.currencyCode}
+                    onChange={(e) => setNewForm({ ...newForm, currencyCode: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="IRT">IRT (تومان)</option>
+                    <option value="IRR">IRR (ریال)</option>
+                    <option value="USD">USD (دلار)</option>
+                    <option value="EUR">EUR (یورو)</option>
+                  </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    قیمت فروش روز (تومان به ازای کیلوگرم)
+                    قیمت فروش پایه ({newForm.currencyCode})
                   </label>
                   <input
-                    type="number"
-                    value={newForm.pricePerKgToman}
+                    type="text"
+                    inputMode="decimal"
+                    value={newForm.salesPrice}
                     onChange={(e) =>
                       setNewForm({
                         ...newForm,
-                        pricePerKgToman: Number(e.target.value) || 0,
+                        salesPrice: e.target.value,
                       })
                     }
                     className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    بهای تمام‌شده / نرخ خرید (تومان)
-                  </label>
-                  <input
-                    type="number"
-                    value={newForm.costPriceToman}
-                    onChange={(e) =>
-                      setNewForm({
-                        ...newForm,
-                        costPriceToman: Number(e.target.value) || 0,
-                      })
-                    }
-                    className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
               </div>

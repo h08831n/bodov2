@@ -491,7 +491,7 @@ describe('PostgreSQL 16 Database Integration Tests (S1.2)', () => {
 
       const profile = await prisma.companyProfile.findUnique({ where: { id: 1 } });
       expect(profile).not.toBeNull();
-      expect(profile?.defaultCurrencyCode).toBe('IRR');
+      expect(profile?.defaultCurrencyCode).toBe('IRT');
 
       const group = await prisma.group.findUnique({ where: { name: 'مدیر سیستم' } });
       expect(group).not.toBeNull();

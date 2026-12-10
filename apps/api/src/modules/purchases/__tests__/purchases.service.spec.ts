@@ -41,9 +41,26 @@ describe('PurchasesService', () => {
       create: jest.Mock;
       update: jest.Mock;
     };
+    uom: {
+      findMany: jest.Mock;
+    };
+    companyProfile: {
+      findUnique: jest.Mock;
+    };
+    currency: {
+      findUnique: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;
+
+  const irtCurrency = {
+    code: 'IRT',
+    name: 'تومان ایران',
+    symbol: 'تومان',
+    decimals: 0,
+    isActive: true,
+  };
 
   beforeEach(() => {
     mockPrisma = {
@@ -82,6 +99,15 @@ describe('PurchasesService', () => {
         create: jest.fn(),
         update: jest.fn(),
       },
+      uom: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'uom-kg' }]),
+      },
+      companyProfile: {
+        findUnique: jest.fn().mockResolvedValue({ defaultCurrencyCode: 'IRT' }),
+      },
+      currency: {
+        findUnique: jest.fn().mockResolvedValue(irtCurrency),
+      },
     };
 
     mockTenantPrisma = {
@@ -96,7 +122,7 @@ describe('PurchasesService', () => {
   });
 
   describe('create', () => {
-    it('creates RFQ with PO sequence, calculates line totals & 10% VAT', async () => {
+    it('creates RFQ with PO sequence, calculates Decimal line totals & 10% VAT', async () => {
       mockPrisma.sequence.findUnique.mockResolvedValue({
         code: 'PURCHASE_ORDER',
         nextValue: 5n,
@@ -113,9 +139,12 @@ describe('PurchasesService', () => {
         deliveryDate: null,
         buyerId: 'user-1',
         buyerName: 'کارشناس خرید',
-        subtotalToman: new Prisma.Decimal(50000000),
-        taxToman: new Prisma.Decimal(5000000),
-        grandTotalToman: new Prisma.Decimal(55000000),
+        currencyCode: 'IRT',
+        currency: irtCurrency,
+        subtotal: new Prisma.Decimal(50000000),
+        taxAmount: new Prisma.Decimal(5000000),
+        grandTotal: new Prisma.Decimal(55000000),
+        totalWeightKg: null,
         inquiryId: null,
         notes: 'تحویل درب کارخانه',
         version: 1,
@@ -126,11 +155,13 @@ describe('PurchasesService', () => {
             productId: null,
             productName: 'میلگرد ۱۴ ذوب آهن',
             mill: 'ذوب آهن اصفهان',
-            unit: 'کیلوگرم',
+            uomId: 'uom-kg',
+            uom: { id: 'uom-kg', name: 'کیلوگرم' },
             quantity: new Prisma.Decimal(2000),
-            unitPriceToman: new Prisma.Decimal(25000),
+            unitPrice: new Prisma.Decimal(25000),
             taxPercent: new Prisma.Decimal(10),
-            totalPriceToman: new Prisma.Decimal(55000000),
+            totalPrice: new Prisma.Decimal(55000000),
+            weightKg: null,
             allocatedQuantity: new Prisma.Decimal(0),
             receivedQuantity: new Prisma.Decimal(0),
             createdAt: new Date(),
@@ -148,14 +179,15 @@ describe('PurchasesService', () => {
         {
           vendorId: 'vend-1111-1111',
           vendorName: 'فولاد مبارکه',
+          currencyCode: 'IRT',
           notes: 'تحویل درب کارخانه',
           lines: [
             {
               productName: 'میلگرد ۱۴ ذوب آهن',
               mill: 'ذوب آهن اصفهان',
-              unit: 'کیلوگرم',
-              quantity: 2000,
-              unitPriceToman: 25000,
+              uomId: 'uom-kg',
+              quantity: '2000',
+              unitPrice: '25000',
               taxPercent: 10,
             },
           ],
@@ -165,10 +197,30 @@ describe('PurchasesService', () => {
 
       expect(mockPrisma.purchaseOrder.create).toHaveBeenCalled();
       expect(result.orderNo).toBe('PO-2026-00006');
-      expect(result.subtotalToman).toBe(50000000);
-      expect(result.taxToman).toBe(5000000);
-      expect(result.grandTotalToman).toBe(55000000);
+      expect(result.currencyCode).toBe('IRT');
+      expect(result.subtotal).toBe('50000000');
+      expect(result.taxAmount).toBe('5000000');
+      expect(result.grandTotal).toBe('55000000');
       expect(result.stage).toBe('RFQ');
+    });
+  });
+
+  describe('update', () => {
+    it('locks currency change after first line exists', async () => {
+      mockPrisma.purchaseOrder.findFirst.mockResolvedValue({
+        id: 'po-locked',
+        stage: 'RFQ',
+        currencyCode: 'IRT',
+        subtotal: new Prisma.Decimal(100),
+        taxAmount: new Prisma.Decimal(10),
+        grandTotal: new Prisma.Decimal(110),
+        totalWeightKg: null,
+        lines: [{ id: 'line-1' }],
+      });
+
+      await expect(service.update('po-locked', { currencyCode: 'USD' })).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 
@@ -181,9 +233,12 @@ describe('PurchasesService', () => {
         vendorId: 'v-1',
         vendorName: 'فولاد',
         date: new Date(),
-        subtotalToman: new Prisma.Decimal(100),
-        taxToman: new Prisma.Decimal(10),
-        grandTotalToman: new Prisma.Decimal(110),
+        currencyCode: 'IRT',
+        currency: irtCurrency,
+        subtotal: new Prisma.Decimal(100),
+        taxAmount: new Prisma.Decimal(10),
+        grandTotal: new Prisma.Decimal(110),
+        totalWeightKg: null,
         version: 1,
         lines: [],
         createdAt: new Date(),
@@ -197,9 +252,12 @@ describe('PurchasesService', () => {
         vendorId: 'v-1',
         vendorName: 'فولاد',
         date: new Date(),
-        subtotalToman: new Prisma.Decimal(100),
-        taxToman: new Prisma.Decimal(10),
-        grandTotalToman: new Prisma.Decimal(110),
+        currencyCode: 'IRT',
+        currency: irtCurrency,
+        subtotal: new Prisma.Decimal(100),
+        taxAmount: new Prisma.Decimal(10),
+        grandTotal: new Prisma.Decimal(110),
+        totalWeightKg: null,
         version: 2,
         lines: [],
         createdAt: new Date(),
@@ -228,7 +286,7 @@ describe('PurchasesService', () => {
         id: 'so-line-1',
         productName: 'تیرآهن ۱۶',
         quantity: new Prisma.Decimal(5000),
-        allocatedQuantity: new Prisma.Decimal(1000), // remaining: 4000
+        allocatedQuantity: new Prisma.Decimal(1000),
         order: { id: 'so-1', customerName: 'پارس' },
       });
 
@@ -236,7 +294,7 @@ describe('PurchasesService', () => {
         id: 'po-line-1',
         productName: 'تیرآهن ۱۶',
         quantity: new Prisma.Decimal(10000),
-        allocatedQuantity: new Prisma.Decimal(2000), // remaining: 8000
+        allocatedQuantity: new Prisma.Decimal(2000),
         order: { id: 'po-1', orderNo: 'PO-100', vendorName: 'ذوب آهن' },
       });
 
@@ -271,11 +329,11 @@ describe('PurchasesService', () => {
       const result = await service.allocate({
         saleOrderLineId: 'so-line-1',
         purchaseOrderLineId: 'po-line-1',
-        allocatedQuantity: 3000,
+        allocatedQuantity: '3000',
       });
 
       expect(result.id).toBe('alloc-1');
-      expect(result.allocatedQuantity).toBe(3000);
+      expect(result.allocatedQuantity).toBe('3000');
       expect(mockPrisma.saleOrderLine.update).toHaveBeenCalledWith({
         where: { id: 'so-line-1' },
         data: { allocatedQuantity: { increment: expect.any(Object) } },
@@ -290,7 +348,7 @@ describe('PurchasesService', () => {
       mockPrisma.saleOrderLine.findUnique.mockResolvedValue({
         id: 'so-line-1',
         quantity: new Prisma.Decimal(2000),
-        allocatedQuantity: new Prisma.Decimal(1500), // remaining: 500
+        allocatedQuantity: new Prisma.Decimal(1500),
       });
 
       mockPrisma.purchaseOrderLine.findUnique.mockResolvedValue({
@@ -303,7 +361,7 @@ describe('PurchasesService', () => {
         service.allocate({
           saleOrderLineId: 'so-line-1',
           purchaseOrderLineId: 'po-line-1',
-          allocatedQuantity: 1000, // exceeds 500
+          allocatedQuantity: '1000',
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -312,20 +370,20 @@ describe('PurchasesService', () => {
       mockPrisma.saleOrderLine.findUnique.mockResolvedValue({
         id: 'so-line-1',
         quantity: new Prisma.Decimal(5000),
-        allocatedQuantity: new Prisma.Decimal(0), // remaining: 5000
+        allocatedQuantity: new Prisma.Decimal(0),
       });
 
       mockPrisma.purchaseOrderLine.findUnique.mockResolvedValue({
         id: 'po-line-1',
         quantity: new Prisma.Decimal(2000),
-        allocatedQuantity: new Prisma.Decimal(1800), // remaining: 200
+        allocatedQuantity: new Prisma.Decimal(1800),
       });
 
       await expect(
         service.allocate({
           saleOrderLineId: 'so-line-1',
           purchaseOrderLineId: 'po-line-1',
-          allocatedQuantity: 500, // exceeds 200
+          allocatedQuantity: '500',
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -381,6 +439,8 @@ describe('PurchasesService', () => {
         title: 'استعلام تیرآهن پروژه چیتگر',
         stage: 'OPEN',
         saleOrderId: null,
+        currencyCode: 'IRT',
+        currency: irtCurrency,
         notes: null,
         lines: [
           {
@@ -389,9 +449,10 @@ describe('PurchasesService', () => {
             productId: null,
             productName: 'تیرآهن ۱۸ اصفهان',
             mill: 'ذوب آهن',
+            uomId: 'uom-kg',
+            uom: { id: 'uom-kg', name: 'کیلوگرم' },
             quantity: new Prisma.Decimal(50000),
-            unit: 'کیلوگرم',
-            targetPriceToman: new Prisma.Decimal(27000),
+            targetPrice: new Prisma.Decimal(27000),
             createdAt: new Date(),
             updatedAt: new Date(),
           },
@@ -404,20 +465,22 @@ describe('PurchasesService', () => {
 
       const result = await service.createInquiry({
         title: 'استعلام تیرآهن پروژه چیتگر',
+        currencyCode: 'IRT',
         lines: [
           {
             productName: 'تیرآهن ۱۸ اصفهان',
             mill: 'ذوب آهن',
-            quantity: 50000,
-            unit: 'کیلوگرم',
-            targetPriceToman: 27000,
+            uomId: 'uom-kg',
+            quantity: '50000',
+            targetPrice: '27000',
           },
         ],
       });
 
       expect(result.inquiryNo).toBe('INQ-2026-00003');
       expect(result.title).toBe('استعلام تیرآهن پروژه چیتگر');
-      expect(result.lines?.[0]!.quantity).toBe(50000);
+      expect(result.lines?.[0]!.quantity).toBe('50000');
+      expect(result.lines?.[0]!.targetPrice).toBe('27000');
     });
   });
 });

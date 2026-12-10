@@ -42,7 +42,7 @@ export async function seedBaseline(client: PrismaClient): Promise<{
     create: {
       id: 1,
       name: '',
-      defaultCurrencyCode: 'IRR',
+      defaultCurrencyCode: 'IRT',
     },
   });
 
@@ -101,6 +101,61 @@ export async function seedBaseline(client: PrismaClient): Promise<{
       value: false,
     },
   });
+
+  // 6. Baseline UoM Categories and Units of Measure (steel trade defaults)
+  const uomSeed: Array<{
+    categoryName: string;
+    uoms: Array<{
+      name: string;
+      uomType: 'REFERENCE' | 'BIGGER' | 'SMALLER';
+      factor: number;
+      rounding: number;
+    }>;
+  }> = [
+    {
+      categoryName: 'وزن',
+      uoms: [
+        { name: 'کیلوگرم', uomType: 'REFERENCE', factor: 1, rounding: 0.001 },
+        { name: 'تن', uomType: 'BIGGER', factor: 1000, rounding: 0.001 },
+      ],
+    },
+    {
+      categoryName: 'تعداد',
+      uoms: [
+        { name: 'شاخه', uomType: 'REFERENCE', factor: 1, rounding: 1 },
+        { name: 'بندل', uomType: 'BIGGER', factor: 1, rounding: 1 },
+        { name: 'ورق', uomType: 'REFERENCE', factor: 1, rounding: 1 },
+      ],
+    },
+    {
+      categoryName: 'طول',
+      uoms: [{ name: 'متر', uomType: 'REFERENCE', factor: 1, rounding: 0.01 }],
+    },
+  ];
+
+  for (const cat of uomSeed) {
+    let category = await client.uomCategory.findUnique({ where: { name: cat.categoryName } });
+    if (!category) {
+      category = await client.uomCategory.create({
+        data: { id: newId(), name: cat.categoryName },
+      });
+    }
+    for (const u of cat.uoms) {
+      await client.uom.upsert({
+        where: { categoryId_name: { categoryId: category.id, name: u.name } },
+        update: {},
+        create: {
+          id: newId(),
+          categoryId: category.id,
+          name: u.name,
+          uomType: u.uomType,
+          factor: u.factor,
+          rounding: u.rounding,
+          isActive: true,
+        },
+      });
+    }
+  }
 
   const [currenciesCount, lostReasonsCount, settingsCount] = await Promise.all([
     client.currency.count(),

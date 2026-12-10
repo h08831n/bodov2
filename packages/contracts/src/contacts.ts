@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CurrencyCodeSchema, DecimalStringSchema, NonNegativeMoneyInputSchema } from './money.js';
 
 export const ContactTypeSchema = z.enum(['CUSTOMER', 'SUPPLIER', 'TRANSPORTER', 'PARTNER']);
 export type ContactType = z.infer<typeof ContactTypeSchema>;
@@ -15,8 +16,9 @@ export const ContactSchema = z.object({
   email: z.string().email().nullable().optional(),
   city: z.string().nullable().optional(),
   address: z.string().nullable().optional(),
-  balanceToman: z.string().or(z.number()),
-  creditLimitToman: z.string().or(z.number()),
+  currencyCode: z.string(),
+  balance: DecimalStringSchema,
+  creditLimit: DecimalStringSchema,
   isActive: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -35,7 +37,8 @@ export const CreateContactInputSchema = z.object({
   email: z.string().email('ایمیل نامعتبر است').optional(),
   city: z.string().optional(),
   address: z.string().optional(),
-  creditLimitToman: z.number().nonnegative().optional().default(0),
+  currencyCode: CurrencyCodeSchema.optional(),
+  creditLimit: NonNegativeMoneyInputSchema.optional().default('0'),
 });
 export type CreateContactInput = z.input<typeof CreateContactInputSchema>;
 

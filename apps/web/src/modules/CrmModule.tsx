@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Button, Card } from '@bodo/ui';
 import { api } from '../api/client';
-import type { CrmLead, CrmStage, Contact } from '@bodo/contracts';
+import type { CrmLead, CrmPipelineMetrics, CrmStage, Contact } from '@bodo/contracts';
 
 const STAGES: Array<{ key: CrmStage; label: string; color: string }> = [
   { key: 'NEW', label: 'فرصت جدید', color: 'border-blue-400 dark:border-blue-500' },
@@ -44,13 +44,7 @@ export function CrmModule() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [metrics, setMetrics] = useState<{
-    totalRevenueToman: number;
-    totalWeightKg: number;
-    totalLeads: number;
-    countsByStage: Record<string, number>;
-    winRatePercent: number;
-  } | null>(null);
+  const [metrics, setMetrics] = useState<CrmPipelineMetrics | null>(null);
 
   // New Lead Modal
   const [isNewLeadOpen, setIsNewLeadOpen] = useState<boolean>(false);
@@ -106,8 +100,8 @@ export function CrmModule() {
         contactId: newContactId || undefined,
         contactName: newContactName,
         contactPhone: newContactPhone || undefined,
-        expectedRevenueToman: newRevenue,
-        expectedWeightKg: newWeight,
+        expectedRevenue: String(newRevenue),
+        expectedWeightKg: newWeight ? String(newWeight) : undefined,
         priority: newPriority,
         probability: newProbability,
         notes: newNotes || undefined,
@@ -230,9 +224,20 @@ export function CrmModule() {
               <span className="text-xs text-slate-500 dark:text-slate-400">ارزش کل قیف:</span>
               <DollarSign className="w-4 h-4 text-blue-600" />
             </div>
-            <div className="text-base font-bold font-mono text-blue-600 dark:text-blue-400 mt-1">
-              {metrics.totalRevenueToman.toLocaleString('fa-IR')}{' '}
-              <span className="text-xs font-normal">تومان</span>
+            <div className="space-y-0.5 mt-1">
+              {metrics.totalsByCurrency.length === 0 ? (
+                <div className="text-sm font-mono text-slate-400">۰</div>
+              ) : (
+                metrics.totalsByCurrency.map((tc) => (
+                  <div
+                    key={tc.currencyCode}
+                    className="text-sm font-bold font-mono text-blue-600 dark:text-blue-400"
+                  >
+                    {tc.totalRevenue}{' '}
+                    <span className="text-xs font-normal">{tc.currencySymbol}</span>
+                  </div>
+                ))
+              )}
             </div>
           </Card>
 
@@ -242,8 +247,7 @@ export function CrmModule() {
               <Scale className="w-4 h-4 text-indigo-600" />
             </div>
             <div className="text-base font-bold font-mono text-indigo-600 dark:text-indigo-400 mt-1">
-              {metrics.totalWeightKg.toLocaleString('fa-IR')}{' '}
-              <span className="text-xs font-normal">کیلوگرم</span>
+              {metrics.totalWeightKg ?? '—'} <span className="text-xs font-normal">کیلوگرم</span>
             </div>
           </Card>
 
@@ -293,10 +297,6 @@ export function CrmModule() {
         <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-7 gap-3 overflow-x-auto pb-4">
           {STAGES.map((st) => {
             const stageLeads = leads.filter((l) => l.stage === st.key);
-            const stageRevenue = stageLeads.reduce(
-              (sum, l) => sum + Number(l.expectedRevenueToman || 0),
-              0,
-            );
 
             return (
               <div
@@ -313,11 +313,6 @@ export function CrmModule() {
                       {stageLeads.length}
                     </span>
                   </div>
-                  {stageRevenue > 0 && (
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-                      {stageRevenue.toLocaleString('fa-IR')} ت
-                    </div>
-                  )}
                 </div>
 
                 {/* کارت‌های فرصت درون ستون */}
@@ -352,10 +347,10 @@ export function CrmModule() {
 
                         <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
                           <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
-                            {Number(lead.expectedRevenueToman).toLocaleString('fa-IR')} ت
+                            {lead.expectedRevenue} {lead.currencySymbol || lead.currencyCode}
                           </span>
                           <span className="text-[10px] text-slate-500 font-mono">
-                            {Number(lead.expectedWeightKg).toLocaleString('fa-IR')} کیلو
+                            {lead.expectedWeightKg ? `${lead.expectedWeightKg} کیلو` : '—'}
                           </span>
                         </div>
 

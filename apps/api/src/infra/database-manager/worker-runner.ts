@@ -4,7 +4,7 @@ import { Logger, HttpException } from '@nestjs/common';
 import { getEnv } from '../../config/env.config';
 import { DatabaseManagerService } from './database-manager.service';
 import { JobQueueService, AdminJobData } from './job-queue.service';
-import { AdminAuditLogger } from '../admin/admin-audit.logger';
+import { AdminAuditLogger } from '../admin';
 
 export class AdminWorkerRunner {
   private readonly logger = new Logger(AdminWorkerRunner.name);

@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { RedisService } from '../redis/redis.service';
-import { globalKey } from '../redis/redis-keys';
+import { RedisService, globalKey } from '../redis';
 import { TenantClientManager } from './tenant-client-manager';
 import { DatabaseMaintenanceError } from './errors';
 

@@ -9,7 +9,7 @@ import {
   type ChatterMessage,
 } from '@bodo/ui';
 import { api } from '../api/client';
-import type { SaleOrderStage, WeighbridgeSlip, Contact, Product } from '@bodo/contracts';
+import type { SaleOrderStage, WeighbridgeSlip, Contact, Product, Uom } from '@bodo/contracts';
 import {
   Plus,
   LayoutGrid,
@@ -40,11 +40,12 @@ export interface QuotationLine {
   productId?: string;
   productName: string;
   mill: string;
+  uomId: string;
   unit: string;
-  quantity: number;
-  unitPrice: number;
-  taxPercent: number;
-  totalPrice: number;
+  quantity: string;
+  unitPrice: string;
+  taxPercent: string;
+  totalPrice: string;
 }
 
 export interface Quotation {
@@ -52,17 +53,18 @@ export interface Quotation {
   orderNumber: string;
   customerName: string;
   customerId: string;
+  currencyCode: string;
+  currencySymbol: string;
   date: string;
   expiryDate: string;
   stage: 'draft' | 'sent' | 'confirmed' | 'lost';
   lines: QuotationLine[];
-  subtotal: number;
-  taxTotal: number;
-  freightToman?: number;
-  grandTotal: number;
-  totalWeightKg?: number;
+  subtotal: string;
+  taxTotal: string;
+  freightAmount?: string;
+  grandTotal: string;
+  totalWeightKg?: string | null;
   shippingAddress?: string;
-  portalToken?: string;
   salesPerson: string;
   lostReason?: string;
 }
@@ -71,9 +73,9 @@ interface NewQuotationLineInput {
   productId?: string;
   productName: string;
   mill: string;
-  unit: string;
-  quantity: number;
-  unitPriceToman: number;
+  uomId: string;
+  quantity: string;
+  unitPrice: string;
   taxPercent: number;
 }
 
@@ -83,6 +85,7 @@ export const SalesModule: React.FC = () => {
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [selectedQuotation, setSelectedQuotation] = useState<Quotation | null>(null);
   const [showPortalModal, setShowPortalModal] = useState<boolean>(false);
+  const [activePortalToken, setActivePortalToken] = useState<string>('');
   const [showInvoiceModal, setShowInvoiceModal] = useState<boolean>(false);
   const [showWeighbridgeModal, setShowWeighbridgeModal] = useState<boolean>(false);
   const [orderSlips, setOrderSlips] = useState<WeighbridgeSlip[]>([]);
@@ -94,21 +97,23 @@ export const SalesModule: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [customers, setCustomers] = useState<Contact[]>([]);
   const [availableProducts, setAvailableProducts] = useState<Product[]>([]);
+  const [uoms, setUoms] = useState<Uom[]>([]);
 
   const [newOrderForm, setNewOrderForm] = useState({
     customerId: '',
     customerName: '',
+    currencyCode: 'IRT',
     shippingAddress: '',
     notes: 'تحویل بار درب کارخانه یا انبار تهران. تخلیه بر عهده خریدار است.',
-    freightToman: 0,
+    freightAmount: '0',
     lines: [
       {
         productId: '',
         productName: 'میلگرد ۱۶ آجدار A3',
         mill: 'ذوب آهن اصفهان',
-        unit: 'کیلوگرم',
-        quantity: 10000,
-        unitPriceToman: 28500,
+        uomId: '',
+        quantity: '10000',
+        unitPrice: '28500',
         taxPercent: 10,
       },
     ] as NewQuotationLineInput[],
@@ -133,17 +138,18 @@ export const SalesModule: React.FC = () => {
           orderNumber: item.orderNo || item.quotationNo,
           customerName: item.customerName,
           customerId: item.customerId,
+          currencyCode: item.currencyCode || 'IRT',
+          currencySymbol: item.currencySymbol || item.currencyCode || 'IRT',
           date: item.date ? item.date.slice(0, 10) : '۱۴۰۳/۰۹/۰۲',
           expiryDate: item.expiryDate ? item.expiryDate.slice(0, 10) : '۱۴۰۳/۰۹/۰۵',
           stage: (item.stage?.toLowerCase() || 'draft') as Quotation['stage'],
           salesPerson: item.salespersonName || 'مدیر فروش',
-          subtotal: Number(item.subtotalToman) || 0,
-          taxTotal: Number(item.taxToman) || 0,
-          freightToman: Number(item.freightToman) || 0,
-          grandTotal: Number(item.grandTotalToman) || 0,
-          totalWeightKg: Number(item.totalWeightKg) || 0,
+          subtotal: item.subtotal || '0',
+          taxTotal: item.taxAmount || '0',
+          freightAmount: item.freightAmount || '0',
+          grandTotal: item.grandTotal || '0',
+          totalWeightKg: item.totalWeightKg ?? null,
           shippingAddress: item.shippingAddress || undefined,
-          portalToken: item.portalToken || undefined,
           lostReason: item.lostNotes || undefined,
           lines:
             item.lines?.map((line) => ({
@@ -151,11 +157,12 @@ export const SalesModule: React.FC = () => {
               productId: line.productId || undefined,
               productName: line.productName,
               mill: line.mill,
-              unit: line.unit,
-              quantity: Number(line.quantity),
-              unitPrice: Number(line.unitPriceToman),
-              taxPercent: Number(line.taxPercent),
-              totalPrice: Number(line.totalPriceToman),
+              uomId: line.uomId,
+              unit: line.uomName || '',
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              taxPercent: line.taxPercent,
+              totalPrice: line.totalPrice,
             })) || [],
         }));
         setQuotations(mapped);
@@ -197,6 +204,22 @@ export const SalesModule: React.FC = () => {
         .then((data) => {
           if (data && Array.isArray(data)) {
             setAvailableProducts(data);
+          }
+        })
+        .catch(() => {});
+
+      api.products
+        .listUoms()
+        .then((fetchedUoms) => {
+          if (fetchedUoms && Array.isArray(fetchedUoms)) {
+            setUoms(fetchedUoms);
+            const kgUom = fetchedUoms.find((u) => u.name === 'کیلوگرم') ?? fetchedUoms[0];
+            if (kgUom) {
+              setNewOrderForm((prev) => ({
+                ...prev,
+                lines: prev.lines.map((l) => (l.uomId ? l : { ...l, uomId: kgUom.id })),
+              }));
+            }
           }
         })
         .catch(() => {});
@@ -307,9 +330,9 @@ export const SalesModule: React.FC = () => {
           productId: '',
           productName: '',
           mill: 'ذوب آهن اصفهان',
-          unit: 'کیلوگرم',
-          quantity: 5000,
-          unitPriceToman: 28500,
+          uomId: uoms[0]?.id || '',
+          quantity: '5000',
+          unitPrice: '28500',
           taxPercent: 10,
         },
       ],
@@ -341,33 +364,26 @@ export const SalesModule: React.FC = () => {
       productId: prod.id,
       productName: prod.name,
       mill: prod.mill || undefined,
-      unit: prod.defaultUnit || 'کیلوگرم',
-      unitPriceToman: Number(prod.pricePerKgToman) || 0,
+      uomId: prod.defaultSalesUomId,
+      unitPrice: prod.salesPrice || '0',
     });
   };
 
-  // محاسبات پیش‌نمایش فرم پیش‌فاکتور جدید
   const calculateTotals = () => {
     let subtotal = 0;
     let taxTotal = 0;
-    let totalWeight = 0;
 
     newOrderForm.lines.forEach((l) => {
-      const lineSub = (Number(l.quantity) || 0) * (Number(l.unitPriceToman) || 0);
+      const lineSub = (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0);
       const lineTax = (lineSub * (Number(l.taxPercent) || 0)) / 100;
       subtotal += lineSub;
       taxTotal += lineTax;
-      if (l.unit === 'کیلوگرم') {
-        totalWeight += Number(l.quantity) || 0;
-      } else if (l.unit === 'تن') {
-        totalWeight += (Number(l.quantity) || 0) * 1000;
-      }
     });
 
-    const freight = Number(newOrderForm.freightToman) || 0;
+    const freight = Number(newOrderForm.freightAmount) || 0;
     const grandTotal = subtotal + taxTotal + freight;
 
-    return { subtotal, taxTotal, freight, grandTotal, totalWeight };
+    return { subtotal, taxTotal, freight, grandTotal };
   };
 
   const handleCreateQuotationSubmit = async (e: React.FormEvent) => {
@@ -376,8 +392,10 @@ export const SalesModule: React.FC = () => {
       alert('لطفاً مشتری را انتخاب کنید.');
       return;
     }
-    if (newOrderForm.lines.some((l) => !l.productName.trim() || l.quantity <= 0)) {
-      alert('لطفاً شرح کالا و مقادیر تمام ردیف‌ها را به درستی وارد کنید.');
+    if (
+      newOrderForm.lines.some((l) => !l.productName.trim() || !l.uomId || Number(l.quantity) <= 0)
+    ) {
+      alert('لطفاً شرح کالا، واحد و مقادیر تمام ردیف‌ها را به درستی وارد کنید.');
       return;
     }
 
@@ -386,16 +404,17 @@ export const SalesModule: React.FC = () => {
       const created = await api.sales.create({
         customerId: newOrderForm.customerId,
         customerName: newOrderForm.customerName,
+        currencyCode: newOrderForm.currencyCode,
         shippingAddress: newOrderForm.shippingAddress.trim() || undefined,
         notes: newOrderForm.notes.trim() || undefined,
-        freightToman: Number(newOrderForm.freightToman) || 0,
+        freightAmount: newOrderForm.freightAmount || '0',
         lines: newOrderForm.lines.map((l) => ({
           productId: l.productId || undefined,
           productName: l.productName.trim(),
           mill: l.mill.trim(),
-          unit: l.unit.trim(),
-          quantity: Number(l.quantity),
-          unitPriceToman: Number(l.unitPriceToman),
+          uomId: l.uomId,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
           taxPercent: Number(l.taxPercent) || 10,
         })),
       });
@@ -405,28 +424,30 @@ export const SalesModule: React.FC = () => {
         orderNumber: created.orderNo || created.quotationNo,
         customerName: created.customerName,
         customerId: created.customerId,
+        currencyCode: created.currencyCode,
+        currencySymbol: created.currencySymbol || created.currencyCode,
         date: created.date ? created.date.slice(0, 10) : 'امروز',
         expiryDate: created.expiryDate ? created.expiryDate.slice(0, 10) : '۳ روز کاری',
         stage: 'draft',
         salesPerson: created.salespersonName || 'مدیر فروش',
-        subtotal: Number(created.subtotalToman) || 0,
-        taxTotal: Number(created.taxToman) || 0,
-        freightToman: Number(created.freightToman) || 0,
-        grandTotal: Number(created.grandTotalToman) || 0,
-        totalWeightKg: Number(created.totalWeightKg) || 0,
+        subtotal: created.subtotal,
+        taxTotal: created.taxAmount,
+        freightAmount: created.freightAmount,
+        grandTotal: created.grandTotal,
+        totalWeightKg: created.totalWeightKg ?? null,
         shippingAddress: created.shippingAddress || undefined,
-        portalToken: created.portalToken || undefined,
         lines:
           created.lines?.map((line) => ({
             id: line.id,
             productId: line.productId || undefined,
             productName: line.productName,
             mill: line.mill,
-            unit: line.unit,
-            quantity: Number(line.quantity),
-            unitPrice: Number(line.unitPriceToman),
-            taxPercent: Number(line.taxPercent),
-            totalPrice: Number(line.totalPriceToman),
+            uomId: line.uomId,
+            unit: line.uomName || '',
+            quantity: line.quantity,
+            unitPrice: line.unitPrice,
+            taxPercent: line.taxPercent,
+            totalPrice: line.totalPrice,
           })) || [],
       };
 
@@ -616,7 +637,15 @@ export const SalesModule: React.FC = () => {
               count="مشاهده پورتال"
               label="پورتال مشتری"
               icon={<ExternalLink className="w-4 h-4 text-indigo-600" />}
-              onClick={() => setShowPortalModal(true)}
+              onClick={async () => {
+                try {
+                  const link = await api.sales.createPortalLink(selectedQuotation.id);
+                  setActivePortalToken(link.token);
+                  setShowPortalModal(true);
+                } catch (err) {
+                  alert((err as Error).message || 'خطا در ایجاد لینک پورتال');
+                }
+              }}
             />
             {selectedQuotation.stage === 'confirmed' && (
               <SmartButton
@@ -708,14 +737,14 @@ export const SalesModule: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-3 text-slate-500">{line.unit}</td>
                       <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
-                        {line.quantity.toLocaleString('fa-IR')}
+                        {line.quantity}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
-                        {line.unitPrice.toLocaleString('fa-IR')}
+                        {line.unitPrice}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-500">{line.taxPercent}٪</td>
                       <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-slate-100">
-                        {line.totalPrice.toLocaleString('fa-IR')}
+                        {line.totalPrice}
                       </td>
                     </tr>
                   ))}
@@ -730,27 +759,27 @@ export const SalesModule: React.FC = () => {
               <div className="flex justify-between text-slate-500">
                 <span>جمع اقلام خالص:</span>
                 <span className="font-mono font-bold">
-                  {selectedQuotation.subtotal.toLocaleString('fa-IR')} تومان
+                  {selectedQuotation.subtotal} {selectedQuotation.currencySymbol}
                 </span>
               </div>
               <div className="flex justify-between text-slate-500">
-                <span>مالیات بر ارزش افزوده (۱۰٪):</span>
+                <span>مالیات بر ارزش افزوده:</span>
                 <span className="font-mono font-bold">
-                  {selectedQuotation.taxTotal.toLocaleString('fa-IR')} تومان
+                  {selectedQuotation.taxTotal} {selectedQuotation.currencySymbol}
                 </span>
               </div>
-              {selectedQuotation.freightToman ? (
+              {Number(selectedQuotation.freightAmount || 0) > 0 ? (
                 <div className="flex justify-between text-slate-500">
                   <span>کرایه حمل و باربری:</span>
                   <span className="font-mono font-bold">
-                    {selectedQuotation.freightToman.toLocaleString('fa-IR')} تومان
+                    {selectedQuotation.freightAmount} {selectedQuotation.currencySymbol}
                   </span>
                 </div>
               ) : null}
               <div className="flex justify-between text-sm font-bold text-slate-900 dark:text-slate-100 pt-2 border-t border-slate-200 dark:border-slate-700">
                 <span>مبلغ نهایی قابل پرداخت:</span>
                 <span className="font-mono text-blue-600 dark:text-blue-400">
-                  {selectedQuotation.grandTotal.toLocaleString('fa-IR')} تومان
+                  {selectedQuotation.grandTotal} {selectedQuotation.currencySymbol}
                 </span>
               </div>
             </div>
@@ -786,7 +815,7 @@ export const SalesModule: React.FC = () => {
               </div>
               <div className="flex-1 overflow-y-auto p-4">
                 <PortalOrderView
-                  orderIdentifier={selectedQuotation.portalToken || selectedQuotation.id}
+                  orderIdentifier={activePortalToken}
                   onBack={() => setShowPortalModal(false)}
                 />
               </div>
@@ -1116,7 +1145,6 @@ export const SalesModule: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {stages.map((stage) => {
             const stageQuotes = quotations.filter((q) => q.stage === stage.id);
-            const stageTotal = stageQuotes.reduce((acc, q) => acc + q.grandTotal, 0);
 
             return (
               <div
@@ -1132,9 +1160,6 @@ export const SalesModule: React.FC = () => {
                       {stageQuotes.length}
                     </span>
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">
-                    {stageTotal > 0 ? `${(stageTotal / 1000000).toLocaleString('fa-IR')} م` : '۰'}
-                  </span>
                 </div>
 
                 <div className="space-y-2.5 flex-1 overflow-y-auto">
@@ -1159,7 +1184,7 @@ export const SalesModule: React.FC = () => {
                       <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
                         <span className="text-[10px] text-slate-400">{quote.salesPerson}</span>
                         <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {quote.grandTotal.toLocaleString('fa-IR')} ت
+                          {quote.grandTotal} {quote.currencySymbol}
                         </span>
                       </div>
                     </div>
@@ -1181,7 +1206,7 @@ export const SalesModule: React.FC = () => {
                 <th className="p-3.5">اعتبار نرخ</th>
                 <th className="p-3.5">وضعیت</th>
                 <th className="p-3.5">کارشناس</th>
-                <th className="p-3.5">مبلغ کل (تومان)</th>
+                <th className="p-3.5">مبلغ کل</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -1216,7 +1241,7 @@ export const SalesModule: React.FC = () => {
                   </td>
                   <td className="p-3.5 text-slate-500">{quote.salesPerson}</td>
                   <td className="p-3.5 font-mono font-bold text-slate-900 dark:text-slate-100">
-                    {quote.grandTotal.toLocaleString('fa-IR')}
+                    {quote.grandTotal} {quote.currencySymbol}
                   </td>
                 </tr>
               ))}
@@ -1333,9 +1358,14 @@ export const SalesModule: React.FC = () => {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {newOrderForm.lines.map((line, idx) => {
                         const lineSub =
-                          (Number(line.quantity) || 0) * (Number(line.unitPriceToman) || 0);
+                          (Number(line.quantity) || 0) * (Number(line.unitPrice) || 0);
                         const lineTax = (lineSub * (Number(line.taxPercent) || 0)) / 100;
                         const lineTotal = lineSub + lineTax;
+                        const lineProd = availableProducts.find((p) => p.id === line.productId);
+                        const selectableUoms =
+                          lineProd?.allowedSalesUoms && lineProd.allowedSalesUoms.length > 0
+                            ? lineProd.allowedSalesUoms
+                            : uoms;
 
                         return (
                           <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
@@ -1373,37 +1403,34 @@ export const SalesModule: React.FC = () => {
                             </td>
                             <td className="p-2">
                               <select
-                                value={line.unit}
-                                onChange={(e) => updateLine(idx, { unit: e.target.value })}
+                                value={line.uomId}
+                                onChange={(e) => updateLine(idx, { uomId: e.target.value })}
                                 className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 text-xs text-slate-800 dark:text-slate-200"
                               >
-                                <option value="کیلوگرم">کیلوگرم</option>
-                                <option value="تن">تن</option>
-                                <option value="شاخه">شاخه</option>
-                                <option value="بندل">بندل</option>
+                                {selectableUoms.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name}
+                                  </option>
+                                ))}
                               </select>
                             </td>
                             <td className="p-2">
                               <input
-                                type="number"
+                                type="text"
+                                inputMode="decimal"
                                 required
-                                min="1"
                                 value={line.quantity}
-                                onChange={(e) =>
-                                  updateLine(idx, { quantity: Number(e.target.value) || 0 })
-                                }
+                                onChange={(e) => updateLine(idx, { quantity: e.target.value })}
                                 className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 font-mono font-bold text-xs text-slate-800 dark:text-slate-200"
                               />
                             </td>
                             <td className="p-2">
                               <input
-                                type="number"
+                                type="text"
+                                inputMode="decimal"
                                 required
-                                min="0"
-                                value={line.unitPriceToman}
-                                onChange={(e) =>
-                                  updateLine(idx, { unitPriceToman: Number(e.target.value) || 0 })
-                                }
+                                value={line.unitPrice}
+                                onChange={(e) => updateLine(idx, { unitPrice: e.target.value })}
                                 className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 font-mono text-xs text-slate-800 dark:text-slate-200"
                               />
                             </td>
@@ -1444,17 +1471,17 @@ export const SalesModule: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    کرایه حمل و باربری (تومان)
+                    کرایه حمل و باربری ({newOrderForm.currencyCode})
                   </label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="0"
-                    value={newOrderForm.freightToman}
+                    value={newOrderForm.freightAmount}
                     onChange={(e) =>
                       setNewOrderForm({
                         ...newOrderForm,
-                        freightToman: Number(e.target.value) || 0,
+                        freightAmount: e.target.value,
                       })
                     }
                     className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
@@ -1481,15 +1508,9 @@ export const SalesModule: React.FC = () => {
                   <div className="bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl border border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-4">
                     <div className="text-xs text-slate-500 space-y-1">
                       <div>
-                        مجموع تناژ تخمینی بار:{' '}
+                        مالیات بر ارزش افزوده:{' '}
                         <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                          {(totals.totalWeight / 1000).toLocaleString('fa-IR')} تن
-                        </span>
-                      </div>
-                      <div>
-                        مالیات بر ارزش افزوده (۱۰٪):{' '}
-                        <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                          {totals.taxTotal.toLocaleString('fa-IR')} تومان
+                          {totals.taxTotal.toLocaleString('fa-IR')} {newOrderForm.currencyCode}
                         </span>
                       </div>
                     </div>
@@ -1499,7 +1520,7 @@ export const SalesModule: React.FC = () => {
                         مبلغ نهایی پیش‌فاکتور (شامل مالیات و کرایه):
                       </span>
                       <span className="text-lg font-mono font-black text-blue-600 dark:text-blue-400">
-                        {totals.grandTotal.toLocaleString('fa-IR')} تومان
+                        {totals.grandTotal.toLocaleString('fa-IR')} {newOrderForm.currencyCode}
                       </span>
                     </div>
                   </div>

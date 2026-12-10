@@ -3,11 +3,11 @@ import { DatabaseManagerService } from './database-manager.service';
 import { DatabaseManagerController } from './database-manager.controller';
 import { PublicTenantController } from './public-tenant.controller';
 import { JobQueueService } from './job-queue.service';
-import { PgToolsModule } from '../pg-tools/pg-tools.module';
-import { ZipService } from '../backup/zip.service';
-import { TenancyModule } from '../tenancy/tenancy.module';
-import { ConfigStoreModule } from '../config-store/config-store.module';
-import { AdminModule } from '../admin/admin.module';
+import { PgToolsModule } from '../pg-tools';
+import { ZipService } from '../backup';
+import { TenancyModule } from '../tenancy';
+import { ConfigStoreModule } from '../config-store';
+import { AdminModule } from '../admin';
 
 @Module({
   imports: [PgToolsModule, TenancyModule, ConfigStoreModule, AdminModule],

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  CurrencyCodeSchema,
+  DecimalStringSchema,
+  NonNegativeMoneyInputSchema,
+  PositiveQuantityInputSchema,
+} from './money.js';
 
 export const ProductCategoryTypeSchema = z.enum([
   'REBAR',
@@ -32,15 +38,24 @@ export type UomCategory = z.infer<typeof UomCategorySchema>;
 export const UomSchema = z.object({
   id: z.string().uuid(),
   categoryId: z.string().uuid(),
+  categoryName: z.string().optional(),
   name: z.string().min(1),
   uomType: UomTypeSchema,
-  factor: z.number().or(z.string()),
-  rounding: z.number().or(z.string()),
+  factor: z.string(),
+  rounding: z.string(),
   isActive: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Uom = z.infer<typeof UomSchema>;
+
+export const UomSummarySchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  categoryId: z.string().uuid(),
+  categoryName: z.string().optional(),
+});
+export type UomSummary = z.infer<typeof UomSummarySchema>;
 
 export const CreateUomInputSchema = z.object({
   categoryId: z.string().uuid(),
@@ -98,7 +113,7 @@ export const CreateProductAttributeInputSchema = z.object({
 });
 export type CreateProductAttributeInput = z.input<typeof CreateProductAttributeInputSchema>;
 
-// Supplier Info (Vendor Pricelist - Odoo 17 Purchase Tab)
+// Supplier Info (Vendor Pricelist)
 export const SupplierInfoSchema = z.object({
   id: z.string().uuid(),
   templateId: z.string().uuid().nullable().optional(),
@@ -107,9 +122,9 @@ export const SupplierInfoSchema = z.object({
   vendorName: z.string(),
   vendorProductCode: z.string().nullable().optional(),
   vendorProductName: z.string().nullable().optional(),
-  minQuantity: z.number().or(z.string()),
-  priceToman: z.number().or(z.string()),
-  currency: z.string().default('TOMAN'),
+  minQuantity: z.string(),
+  currencyCode: z.string(),
+  price: DecimalStringSchema,
   leadTimeDays: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -123,14 +138,14 @@ export const CreateSupplierInfoInputSchema = z.object({
   vendorName: z.string().min(1, 'نام تأمین‌کننده الزامی است'),
   vendorProductCode: z.string().optional(),
   vendorProductName: z.string().optional(),
-  minQuantity: z.number().positive().default(1),
-  priceToman: z.number().nonnegative().default(0),
-  currency: z.string().default('TOMAN'),
+  minQuantity: PositiveQuantityInputSchema.default('1'),
+  currencyCode: CurrencyCodeSchema.optional(),
+  price: NonNegativeMoneyInputSchema.default('0'),
   leadTimeDays: z.number().nonnegative().default(1),
 });
 export type CreateSupplierInfoInput = z.input<typeof CreateSupplierInfoInputSchema>;
 
-// Product Template (Odoo 17 product.template)
+// Product Template
 export const ProductTemplateSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1),
@@ -140,8 +155,9 @@ export const ProductTemplateSchema = z.object({
   categoryName: z.string().optional(),
   defaultCode: z.string().nullable().optional(),
   barcode: z.string().nullable().optional(),
-  salesPriceToman: z.number().or(z.string()),
-  costPriceToman: z.number().or(z.string()),
+  currencyCode: z.string(),
+  salesPrice: DecimalStringSchema,
+  costPrice: DecimalStringSchema,
   uomId: z.string().uuid().nullable().optional(),
   uomName: z.string().optional(),
   purchaseUomId: z.string().uuid().nullable().optional(),
@@ -151,7 +167,7 @@ export const ProductTemplateSchema = z.object({
   descriptionSale: z.string().nullable().optional(),
   descriptionPurchase: z.string().nullable().optional(),
   internalNotes: z.string().nullable().optional(),
-  weightKg: z.number().nullable().optional(),
+  weightKg: z.string().nullable().optional(),
   isActive: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -167,8 +183,9 @@ export const CreateProductTemplateInputSchema = z.object({
   categoryId: z.string().uuid().optional(),
   defaultCode: z.string().optional(),
   barcode: z.string().optional(),
-  salesPriceToman: z.number().nonnegative().default(0),
-  costPriceToman: z.number().nonnegative().default(0),
+  currencyCode: CurrencyCodeSchema.optional(),
+  salesPrice: NonNegativeMoneyInputSchema.default('0'),
+  costPrice: NonNegativeMoneyInputSchema.default('0'),
   uomId: z.string().uuid().optional(),
   purchaseUomId: z.string().uuid().optional(),
   canBeSold: z.boolean().default(true),
@@ -176,14 +193,14 @@ export const CreateProductTemplateInputSchema = z.object({
   descriptionSale: z.string().optional(),
   descriptionPurchase: z.string().optional(),
   internalNotes: z.string().optional(),
-  weightKg: z.number().positive().optional(),
+  weightKg: PositiveQuantityInputSchema.optional(),
 });
 export type CreateProductTemplateInput = z.input<typeof CreateProductTemplateInputSchema>;
 
 export const UpdateProductTemplateInputSchema = CreateProductTemplateInputSchema.partial();
 export type UpdateProductTemplateInput = z.input<typeof UpdateProductTemplateInputSchema>;
 
-// Product Variant (Odoo 17 product.product)
+// Product Variant (inventory fields removed per H1)
 export const ProductSchema = z.object({
   id: z.string().uuid(),
   templateId: z.string().uuid().nullable().optional(),
@@ -193,14 +210,13 @@ export const ProductSchema = z.object({
   mill: z.string(),
   standard: z.string(),
   size: z.string(),
-  defaultUnit: z.string(),
-  allowedUnits: z.array(z.string()),
-  pricePerKgToman: z.string().or(z.number()),
-  priceExtraToman: z.string().or(z.number()).optional(),
-  stockKg: z.string().or(z.number()),
-  forecastedKg: z.string().or(z.number()).optional(),
-  soldQtyKg: z.string().or(z.number()).optional(),
-  purchasedQtyKg: z.string().or(z.number()).optional(),
+  defaultSalesUomId: z.string().uuid(),
+  defaultSalesUom: UomSummarySchema.optional(),
+  allowedSalesUomIds: z.array(z.string().uuid()),
+  allowedSalesUoms: z.array(UomSummarySchema).optional(),
+  currencyCode: z.string(),
+  salesPrice: DecimalStringSchema,
+  priceExtra: DecimalStringSchema,
   barcode: z.string().nullable().optional(),
   isActive: z.boolean(),
   createdAt: z.string(),
@@ -217,11 +233,11 @@ export const CreateProductInputSchema = z.object({
   mill: z.string().default(''),
   standard: z.string().default('A3'),
   size: z.string().default(''),
-  defaultUnit: z.string().default('کیلوگرم'),
-  allowedUnits: z.array(z.string()).default(['کیلوگرم', 'شاخه', 'بندل']),
-  pricePerKgToman: z.number().nonnegative('قیمت روز نمی‌تواند منفی باشد').default(0),
-  priceExtraToman: z.number().nonnegative().default(0),
-  stockKg: z.number().nonnegative('موجودی نمی‌تواند منفی باشد').default(0),
+  defaultSalesUomId: z.string().uuid('واحد فروش پیش‌فرض الزامی است'),
+  allowedSalesUomIds: z.array(z.string().uuid()).min(1).optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
+  salesPrice: NonNegativeMoneyInputSchema.default('0'),
+  priceExtra: NonNegativeMoneyInputSchema.default('0'),
   barcode: z.string().optional(),
 });
 export type CreateProductInput = z.input<typeof CreateProductInputSchema>;

@@ -2,8 +2,8 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import crypto from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
 import { z } from 'zod';
-import { ConfigStoreService } from '../config-store/config-store.service';
-import { RedisService } from '../redis/redis.service';
+import { ConfigStoreService } from '../config-store';
+import { RedisService } from '../redis';
 import { getEnv } from '../../config/env.config';
 
 export const MasterConfigSchema = z.object({

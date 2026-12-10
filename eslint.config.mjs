@@ -42,6 +42,11 @@ export default tseslint.config(
       boundaries,
     },
     settings: {
+      'import/resolver': {
+        node: {
+          extensions: ['.ts', '.tsx', '.js', '.json'],
+        },
+      },
       'boundaries/elements': [
         {
           type: 'module',

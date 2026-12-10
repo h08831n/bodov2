@@ -125,7 +125,7 @@ erp/
 1. اعتبارسنجی نام و یکتایی
 2. `CREATE DATABASE erp_tmp_<id>` (با نقش `erp_provisioner` و `OWNER erp_migrator`)
 3. اجرای همه‌ی مایگریشن‌ها (`prisma migrate deploy` با `DATABASE_URL` همان دیتابیس)
-4. seed: داده‌های پایه شامل ارزها (IRR، IRT، USD، EUR)، `company_profile` خالی با ارز پیش‌فرض IRR، گروه «مدیر سیستم» (همه‌ی مجوزها، دسترسی ALL)، چند دلیل باخت نمونه و تنظیم `neutralized=false` (شماره‌گذاری‌ها در هر ماژول طبق S1.9 و کاربر مدیر اولیه در انتهای همین Job توسط Provisioning ساخته می‌شوند)
+4. seed: داده‌های پایه شامل ارزها (IRR، IRT، USD، EUR)، `company_profile` خالی با ارز پیش‌فرض IRT، گروه «مدیر سیستم» (همه‌ی مجوزها، دسترسی ALL)، چند دلیل باخت نمونه و تنظیم `neutralized=false` (شماره‌گذاری‌ها در هر ماژول طبق S1.9 و کاربر مدیر اولیه در انتهای همین Job توسط Provisioning ساخته می‌شوند)
 5. ساخت پوشه‌ی filestore
 6. `ALTER DATABASE erp_tmp_<id> RENAME TO erp_<slug>`
 7. پاک‌کردن کش و اعلام آماده
@@ -247,7 +247,7 @@ model CompanyProfile {
   address             String?
   postalCode          String?  @map("postal_code")
   logoFileId          String?  @map("logo_file_id") @db.Uuid
-  defaultCurrencyCode String   @default("IRR") @map("default_currency_code")
+  defaultCurrencyCode String   @default("IRT") @map("default_currency_code")
   updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
   updatedById         String?  @map("updated_by_id") @db.Uuid
 

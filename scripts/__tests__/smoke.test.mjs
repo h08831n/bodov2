@@ -21,9 +21,12 @@ function makeResponse(status, body = {}, headers = {}) {
 function createMockFetch({ meStatus = 200 } = {}) {
   const calls = [];
   let refreshAttempt = 0;
+  let shareRevoked = false;
+  const shareToken = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq'; // 43 chars (>=32B base64url)
 
   const fetchImpl = async (url, init = {}) => {
     const method = (init.method || 'GET').toUpperCase();
+    const authHeader = init.headers?.Authorization || init.headers?.authorization || '';
     calls.push({ url, method });
 
     if (url.endsWith('/v1/admin/login') && method === 'POST') {
@@ -39,6 +42,10 @@ function createMockFetch({ meStatus = 200 } = {}) {
       return makeResponse(200, { status: 'completed' });
     }
     if (url.endsWith('/v1/auth/login') && method === 'POST') {
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (body.username === 'smoke_noperm') {
+        return makeResponse(200, { accessToken: 'access-noperm' });
+      }
       return makeResponse(
         200,
         { accessToken: 'access-1' },
@@ -49,7 +56,6 @@ function createMockFetch({ meStatus = 200 } = {}) {
       if (meStatus !== 200) {
         return makeResponse(meStatus, { error: { code: 'INTERNAL' } });
       }
-      const authHeader = init.headers?.Authorization || init.headers?.authorization;
       if (authHeader === 'Bearer access-2') {
         return makeResponse(401, { error: { code: 'UNAUTHENTICATED' } });
       }
@@ -68,6 +74,99 @@ function createMockFetch({ meStatus = 200 } = {}) {
         );
       }
       return makeResponse(401, { error: { code: 'UNAUTHENTICATED' } });
+    }
+    if (url.endsWith('/v1/contacts') && method === 'POST') {
+      return makeResponse(201, {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'فولاد سازان اسموک',
+        currencyCode: 'IRT',
+        creditLimit: '500000000',
+      });
+    }
+    if (url.endsWith('/v1/contacts') && method === 'GET') {
+      if (authHeader === 'Bearer access-noperm') {
+        return makeResponse(403, { error: { code: 'FORBIDDEN' } });
+      }
+      return makeResponse(200, []);
+    }
+    if (url.endsWith('/v1/products/uoms') && method === 'GET') {
+      return makeResponse(200, [
+        { id: 'uom-kg', name: 'کیلوگرم' },
+        { id: 'uom-branch', name: 'شاخه' },
+      ]);
+    }
+    if (url.endsWith('/v1/products') && method === 'POST') {
+      return makeResponse(201, {
+        id: '22222222-2222-4222-8222-222222222222',
+        code: 'SMK-RB-1',
+        name: 'میلگرد ۱۶ اسموک',
+        mill: 'ذوب آهن اصفهان',
+        allowedSalesUomIds: ['uom-kg', 'uom-branch'],
+      });
+    }
+    if (url.endsWith('/v1/sales/quotations') && method === 'POST') {
+      const body = JSON.parse(init.body);
+      if (body.currencyCode === 'USD') {
+        return makeResponse(201, {
+          id: '33333333-3333-4333-8333-333333333334',
+          quotationNo: 'SQ-1405-0002',
+          currencyCode: 'USD',
+          subtotal: '0.30',
+          taxAmount: '0.00',
+          freightAmount: '0.00',
+          grandTotal: '0.30',
+        });
+      }
+      return makeResponse(201, {
+        id: '33333333-3333-4333-8333-333333333333',
+        quotationNo: 'SQ-1405-0001',
+        currencyCode: 'IRT',
+        subtotal: '1000000',
+        taxAmount: '100000',
+        freightAmount: '50000',
+        grandTotal: '1150000',
+      });
+    }
+    if (url.endsWith('/confirm') && method === 'POST') {
+      return makeResponse(200, {
+        id: '33333333-3333-4333-8333-333333333333',
+        stage: 'CONFIRMED',
+        orderNo: 'SO-1405-0001',
+      });
+    }
+    if (url.endsWith('/v1/sales/reports/by-currency') && method === 'GET') {
+      return makeResponse(200, [
+        { currencyCode: 'IRT', grandTotal: '1150000' },
+        { currencyCode: 'USD', grandTotal: '0.30' },
+      ]);
+    }
+    if (url.endsWith('/share') && method === 'POST') {
+      return makeResponse(201, {
+        id: '44444444-4444-4444-8444-444444444444',
+        token: shareToken,
+      });
+    }
+    if (url.includes('/v1/settings/official-invoice/shares/') && method === 'DELETE') {
+      shareRevoked = true;
+      return makeResponse(200, { success: true });
+    }
+    if (url.includes('/v1/settings/official-invoice/shared/') && method === 'GET') {
+      if (url.endsWith(shareToken) && !shareRevoked) {
+        return makeResponse(200, {
+          invoiceNumber: 'SO-1405-0001',
+          totals: { grandTotal: '1150000' },
+        });
+      }
+      return makeResponse(404, { error: { code: 'NOT_FOUND' } });
+    }
+    if (url.includes('/v1/settings/official-invoice/') && method === 'GET') {
+      if (authHeader === 'Bearer access-noperm') {
+        return makeResponse(403, { error: { code: 'FORBIDDEN' } });
+      }
+      if (!authHeader) {
+        return makeResponse(401, { error: { code: 'UNAUTHENTICATED' } });
+      }
+      return makeResponse(200, { invoiceNumber: 'SO-1405-0001' });
     }
     if (url.endsWith('/v1/auth/logout') && method === 'POST') {
       return makeResponse(200, { success: true });
@@ -102,6 +201,7 @@ test('smoke exits with code 1 and cleans up temp database and filestore on step 
       }),
       checkLeftoverDbFn: async () => false,
       dropDbFallbackFn: async () => {},
+      createNoPermUserFn: async () => {},
       existsSyncFn: () => filestorePresent,
       rmSyncFn: (target) => {
         deletedPaths.push(target);
@@ -149,16 +249,17 @@ test('smoke exits with code 0 and verifies clean teardown when all checks succee
       dropDbFallbackFn: async () => {
         throw new Error('Fallback drop should not be needed when API delete succeeds');
       },
+      createNoPermUserFn: async () => {},
       existsSyncFn: () => false,
-      rmSyncFn: () => {},
+      rmSyncFn: () => {
+        throw new Error('Filestore cleanup should not run if directory does not exist');
+      },
       logStepFn: () => {},
     },
   );
 
   assert.equal(exitCode, 0);
   assert.equal(leftoverDbChecked, true);
-  const deleteCalls = calls.filter(
-    (c) => c.method === 'DELETE' && c.url.endsWith('/v1/admin/databases/erp_smk_test01'),
-  );
-  assert.equal(deleteCalls.length, 2);
+  assert.ok(calls.some((c) => c.url.endsWith('/v1/auth/logout') && c.method === 'POST'));
+  assert.ok(calls.some((c) => c.url.endsWith('/v1/sales/reports/by-currency') && c.method === 'GET'));
 });

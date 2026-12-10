@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+} from '@nestjs/common';
 import {
   Prisma,
   ProductCategoryType,
@@ -10,7 +15,8 @@ import {
   Product,
   SupplierInfo,
 } from '@prisma/client';
-import { TenantPrismaService } from '../../infra/tenancy';
+import { newId } from '@bodo/utils';
+import { TenantPrismaService, TenantTransactionService } from '../../infra/tenancy';
 import {
   CreateProductInput,
   UpdateProductInput,
@@ -21,28 +27,75 @@ import {
   CreateProductAttributeInput,
   CreateSupplierInfoInput,
 } from '@bodo/contracts';
+import {
+  assertCurrencyPrecision,
+  formatDecimalTrimmed,
+  formatMoney,
+  resolveActiveCurrency,
+  toDecimal,
+} from '../../common/money';
+
+type UomWithCategory = Uom & { category?: { id: string; name: string } | null };
+
+type ProductWithRelations = Product & {
+  defaultSalesUom?: UomWithCategory | null;
+  salesUoms?: Array<{ uom: UomWithCategory }>;
+  currency?: { code: string; decimals: number } | null;
+  template?: ProductTemplate | null;
+  supplierInfos?: Array<SupplierInfo & { currency?: { decimals: number } | null }>;
+};
 
 @Injectable()
 export class ProductsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly txService: TenantTransactionService,
+  ) {}
 
   private get prisma() {
     return this.tenantPrisma.client;
   }
 
-  // ───────────── Odoo 17 Product Templates ─────────────
+  private async validateSalesUoms(defaultSalesUomId: string, allowedSalesUomIds?: string[]) {
+    const mergedIds = Array.from(new Set([defaultSalesUomId, ...(allowedSalesUomIds ?? [])]));
+    const uoms = await this.prisma.uom.findMany({
+      where: { id: { in: mergedIds }, isActive: true },
+    });
+
+    if (uoms.length !== mergedIds.length) {
+      throw new BadRequestException('یک یا چند واحد اندازه‌گیری انتخاب‌شده معتبر یا فعال نیستند');
+    }
+
+    return mergedIds;
+  }
+
+  private readonly productInclude = {
+    defaultSalesUom: { include: { category: true } },
+    salesUoms: { include: { uom: { include: { category: true } } } },
+    currency: { select: { code: true, decimals: true } },
+  } as const;
+
+  // ───────────── Product Templates ─────────────
 
   async createTemplate(data: CreateProductTemplateInput) {
+    const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+    const salesPrice = toDecimal(data.salesPrice ?? '0', 'قیمت فروش');
+    const costPrice = toDecimal(data.costPrice ?? '0', 'قیمت تمام‌شده');
+    assertCurrencyPrecision(salesPrice, currency.decimals, currency.code, 'قیمت فروش');
+    assertCurrencyPrecision(costPrice, currency.decimals, currency.code, 'قیمت تمام‌شده');
+
     const template = await this.prisma.productTemplate.create({
       data: {
+        id: newId(),
         name: data.name,
         type: (data.type as ProductType) ?? ProductType.STORABLE,
         invoicingPolicy: (data.invoicingPolicy as InvoicingPolicy) ?? InvoicingPolicy.ORDERED,
         categoryId: data.categoryId ?? null,
         defaultCode: data.defaultCode ?? null,
         barcode: data.barcode ?? null,
-        salesPriceToman: new Prisma.Decimal(data.salesPriceToman ?? 0),
-        costPriceToman: new Prisma.Decimal(data.costPriceToman ?? 0),
+        currencyCode: currency.code,
+        salesPrice,
+        costPrice,
         uomId: data.uomId ?? null,
         purchaseUomId: data.purchaseUomId ?? null,
         canBeSold: data.canBeSold ?? true,
@@ -50,13 +103,14 @@ export class ProductsService {
         descriptionSale: data.descriptionSale ?? null,
         descriptionPurchase: data.descriptionPurchase ?? null,
         internalNotes: data.internalNotes ?? null,
-        weightKg: data.weightKg ? new Prisma.Decimal(data.weightKg) : null,
+        weightKg: data.weightKg ? toDecimal(data.weightKg, 'وزن') : null,
       },
       include: {
         category: true,
         uom: true,
         purchaseUom: true,
-        variants: true,
+        currency: { select: { code: true, decimals: true } },
+        variants: { include: this.productInclude },
       },
     });
 
@@ -87,7 +141,8 @@ export class ProductsService {
         category: true,
         uom: true,
         purchaseUom: true,
-        variants: true,
+        currency: { select: { code: true, decimals: true } },
+        variants: { where: { deletedAt: null }, include: this.productInclude },
       },
     });
 
@@ -101,15 +156,15 @@ export class ProductsService {
         category: true,
         uom: true,
         purchaseUom: true,
+        currency: { select: { code: true, decimals: true } },
         variants: {
           where: { deletedAt: null },
           include: {
+            ...this.productInclude,
             attributeValues: {
               include: {
                 attributeValue: {
-                  include: {
-                    attribute: true,
-                  },
+                  include: { attribute: true },
                 },
               },
             },
@@ -118,6 +173,7 @@ export class ProductsService {
         supplierInfos: {
           include: {
             vendor: true,
+            currency: { select: { code: true, decimals: true } },
           },
         },
       },
@@ -131,7 +187,23 @@ export class ProductsService {
   }
 
   async updateTemplate(id: string, data: UpdateProductTemplateInput) {
-    await this.findTemplateById(id);
+    const existing = await this.findTemplateById(id);
+    const currency = await resolveActiveCurrency(
+      this.prisma,
+      data.currencyCode ?? existing.currencyCode,
+    );
+
+    let salesPriceUpdate: Prisma.Decimal | undefined;
+    if (data.salesPrice !== undefined) {
+      salesPriceUpdate = toDecimal(data.salesPrice, 'قیمت فروش');
+      assertCurrencyPrecision(salesPriceUpdate, currency.decimals, currency.code, 'قیمت فروش');
+    }
+
+    let costPriceUpdate: Prisma.Decimal | undefined;
+    if (data.costPrice !== undefined) {
+      costPriceUpdate = toDecimal(data.costPrice, 'قیمت تمام‌شده');
+      assertCurrencyPrecision(costPriceUpdate, currency.decimals, currency.code, 'قیمت تمام‌شده');
+    }
 
     const updated = await this.prisma.productTemplate.update({
       where: { id },
@@ -144,38 +216,28 @@ export class ProductsService {
         ...(data.categoryId !== undefined && { categoryId: data.categoryId }),
         ...(data.defaultCode !== undefined && { defaultCode: data.defaultCode }),
         ...(data.barcode !== undefined && { barcode: data.barcode }),
-        ...(data.salesPriceToman !== undefined && {
-          salesPriceToman: new Prisma.Decimal(data.salesPriceToman),
-        }),
-        ...(data.costPriceToman !== undefined && {
-          costPriceToman: new Prisma.Decimal(data.costPriceToman),
-        }),
+        ...(data.currencyCode !== undefined && { currencyCode: currency.code }),
+        ...(salesPriceUpdate !== undefined && { salesPrice: salesPriceUpdate }),
+        ...(costPriceUpdate !== undefined && { costPrice: costPriceUpdate }),
         ...(data.uomId !== undefined && { uomId: data.uomId }),
-        ...(data.purchaseUomId !== undefined && {
-          purchaseUomId: data.purchaseUomId,
-        }),
+        ...(data.purchaseUomId !== undefined && { purchaseUomId: data.purchaseUomId }),
         ...(data.canBeSold !== undefined && { canBeSold: data.canBeSold }),
-        ...(data.canBePurchased !== undefined && {
-          canBePurchased: data.canBePurchased,
-        }),
-        ...(data.descriptionSale !== undefined && {
-          descriptionSale: data.descriptionSale,
-        }),
+        ...(data.canBePurchased !== undefined && { canBePurchased: data.canBePurchased }),
+        ...(data.descriptionSale !== undefined && { descriptionSale: data.descriptionSale }),
         ...(data.descriptionPurchase !== undefined && {
           descriptionPurchase: data.descriptionPurchase,
         }),
-        ...(data.internalNotes !== undefined && {
-          internalNotes: data.internalNotes,
-        }),
+        ...(data.internalNotes !== undefined && { internalNotes: data.internalNotes }),
         ...(data.weightKg !== undefined && {
-          weightKg: data.weightKg ? new Prisma.Decimal(data.weightKg) : null,
+          weightKg: data.weightKg ? toDecimal(data.weightKg, 'وزن') : null,
         }),
       },
       include: {
         category: true,
         uom: true,
         purchaseUom: true,
-        variants: true,
+        currency: { select: { code: true, decimals: true } },
+        variants: { where: { deletedAt: null }, include: this.productInclude },
       },
     });
 
@@ -193,7 +255,7 @@ export class ProductsService {
     return { success: true };
   }
 
-  // ───────────── Categories (Tree Hierarchy) ─────────────
+  // ───────────── Categories ─────────────
 
   async findAllCategories() {
     return this.prisma.productCategory.findMany({
@@ -218,6 +280,7 @@ export class ProductsService {
 
     return this.prisma.productCategory.create({
       data: {
+        id: newId(),
         name: data.name,
         parentId: data.parentId ?? null,
         fullPath,
@@ -239,58 +302,90 @@ export class ProductsService {
   }
 
   async createAttribute(data: CreateProductAttributeInput) {
-    const attribute = await this.prisma.productAttribute.create({
+    return this.prisma.productAttribute.create({
       data: {
+        id: newId(),
         name: data.name,
         displayType: data.displayType ?? 'radio',
         sequence: data.sequence ?? 0,
         ...(data.values && {
           values: {
             create: data.values.map((val, idx) => ({
+              id: newId(),
               name: val,
               sequence: idx,
             })),
           },
         }),
       },
-      include: {
-        values: true,
-      },
+      include: { values: true },
     });
-
-    return attribute;
   }
 
   // ───────────── Units of Measure (UoM) ─────────────
 
   async findAllUoms() {
-    return this.prisma.uom.findMany({
+    const uoms = await this.prisma.uom.findMany({
       where: { isActive: true },
-      include: {
-        category: true,
-      },
+      orderBy: [{ category: { name: 'asc' } }, { name: 'asc' }],
+      include: { category: true },
     });
+
+    return uoms.map((u) => ({
+      id: u.id,
+      categoryId: u.categoryId,
+      categoryName: u.category.name,
+      name: u.name,
+      uomType: u.uomType,
+      factor: u.factor.toString(),
+      rounding: u.rounding.toString(),
+      isActive: u.isActive,
+      createdAt: u.createdAt.toISOString(),
+      updatedAt: u.updatedAt.toISOString(),
+    }));
   }
 
-  // ───────────── Supplier Info (Vendor Pricelists) ─────────────
+  // ───────────── Supplier Info ─────────────
 
   async addSupplierInfo(data: CreateSupplierInfoInput) {
+    const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+    const price = toDecimal(data.price ?? '0', 'قیمت تأمین‌کننده');
+    assertCurrencyPrecision(price, currency.decimals, currency.code, 'قیمت تأمین‌کننده');
+
     const supplierInfo = await this.prisma.supplierInfo.create({
       data: {
+        id: newId(),
         templateId: data.templateId ?? null,
         variantId: data.variantId ?? null,
         vendorId: data.vendorId,
         vendorName: data.vendorName,
         vendorProductCode: data.vendorProductCode ?? null,
         vendorProductName: data.vendorProductName ?? null,
-        minQuantity: new Prisma.Decimal(data.minQuantity ?? 1),
-        priceToman: new Prisma.Decimal(data.priceToman ?? 0),
-        currency: data.currency ?? 'TOMAN',
+        minQuantity: toDecimal(data.minQuantity ?? '1', 'حداقل مقدار'),
+        currencyCode: currency.code,
+        price,
         leadTimeDays: data.leadTimeDays ?? 1,
+      },
+      include: {
+        currency: { select: { decimals: true } },
       },
     });
 
-    return supplierInfo;
+    return {
+      id: supplierInfo.id,
+      templateId: supplierInfo.templateId,
+      variantId: supplierInfo.variantId,
+      vendorId: supplierInfo.vendorId,
+      vendorName: supplierInfo.vendorName,
+      vendorProductCode: supplierInfo.vendorProductCode,
+      vendorProductName: supplierInfo.vendorProductName,
+      minQuantity: supplierInfo.minQuantity.toString(),
+      currencyCode: supplierInfo.currencyCode,
+      price: formatMoney(supplierInfo.price, supplierInfo.currency.decimals),
+      leadTimeDays: supplierInfo.leadTimeDays,
+      createdAt: supplierInfo.createdAt.toISOString(),
+      updatedAt: supplierInfo.updatedAt.toISOString(),
+    };
   }
 
   async removeSupplierInfo(id: string) {
@@ -300,36 +395,53 @@ export class ProductsService {
     return { success: true };
   }
 
-  // ───────────── Product Variants (product.product) ─────────────
+  // ───────────── Product Variants ─────────────
 
   async create(data: CreateProductInput) {
-    const existing = await this.prisma.product.findUnique({
-      where: { code: data.code },
+    return this.txService.run(async () => {
+      const existing = await this.prisma.product.findUnique({
+        where: { code: data.code },
+      });
+
+      if (existing && !existing.deletedAt) {
+        throw new ConflictException(`کالایی با کد «${data.code}» قبلاً ثبت شده است`);
+      }
+
+      const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+      const salesPrice = toDecimal(data.salesPrice ?? '0', 'قیمت فروش');
+      const priceExtra = toDecimal(data.priceExtra ?? '0', 'مازاد قیمت');
+      assertCurrencyPrecision(salesPrice, currency.decimals, currency.code, 'قیمت فروش');
+      assertCurrencyPrecision(priceExtra, currency.decimals, currency.code, 'مازاد قیمت');
+
+      const allowedUomIds = await this.validateSalesUoms(
+        data.defaultSalesUomId,
+        data.allowedSalesUomIds,
+      );
+
+      const product = await this.prisma.product.create({
+        data: {
+          id: newId(),
+          templateId: data.templateId ?? null,
+          code: data.code,
+          name: data.name,
+          category: data.category ?? ProductCategoryType.REBAR,
+          mill: data.mill ?? '',
+          standard: data.standard ?? 'A3',
+          size: data.size ?? '',
+          defaultSalesUomId: data.defaultSalesUomId,
+          currencyCode: currency.code,
+          salesPrice,
+          priceExtra,
+          barcode: data.barcode ?? null,
+          salesUoms: {
+            create: allowedUomIds.map((uomId) => ({ uomId })),
+          },
+        },
+        include: this.productInclude,
+      });
+
+      return this.formatProduct(product);
     });
-
-    if (existing && !existing.deletedAt) {
-      throw new ConflictException(`کالایی با کد «${data.code}» قبلاً ثبت شده است`);
-    }
-
-    const product = await this.prisma.product.create({
-      data: {
-        templateId: data.templateId ?? null,
-        code: data.code,
-        name: data.name,
-        category: data.category ?? ProductCategoryType.REBAR,
-        mill: data.mill ?? '',
-        standard: data.standard ?? 'A3',
-        size: data.size ?? '',
-        defaultUnit: data.defaultUnit ?? 'کیلوگرم',
-        allowedUnits: data.allowedUnits ?? ['کیلوگرم', 'شاخه', 'بندل'],
-        pricePerKgToman: new Prisma.Decimal(data.pricePerKgToman ?? 0),
-        priceExtraToman: new Prisma.Decimal(data.priceExtraToman ?? 0),
-        stockKg: new Prisma.Decimal(data.stockKg ?? 0),
-        barcode: data.barcode ?? null,
-      },
-    });
-
-    return this.formatProduct(product);
   }
 
   async findAll(query: ProductListQuery) {
@@ -364,6 +476,7 @@ export class ProductsService {
       where,
       orderBy: { createdAt: 'desc' },
       take: query.limit ?? 50,
+      include: this.productInclude,
     });
 
     return items.map((item) => this.formatProduct(item));
@@ -373,8 +486,9 @@ export class ProductsService {
     const product = await this.prisma.product.findFirst({
       where: { id, deletedAt: null },
       include: {
+        ...this.productInclude,
         template: true,
-        supplierInfos: true,
+        supplierInfos: { include: { currency: { select: { decimals: true } } } },
       },
     });
 
@@ -386,44 +500,70 @@ export class ProductsService {
   }
 
   async update(id: string, data: UpdateProductInput) {
-    await this.findById(id);
+    return this.txService.run(async () => {
+      const existing = await this.findById(id);
 
-    if (data.code) {
-      const existing = await this.prisma.product.findUnique({
-        where: { code: data.code },
-      });
-      if (existing && existing.id !== id && !existing.deletedAt) {
-        throw new ConflictException(`کالایی با کد «${data.code}» قبلاً ثبت شده است`);
+      if (data.code) {
+        const dup = await this.prisma.product.findUnique({
+          where: { code: data.code },
+        });
+        if (dup && dup.id !== id && !dup.deletedAt) {
+          throw new ConflictException(`کالایی با کد «${data.code}» قبلاً ثبت شده است`);
+        }
       }
-    }
 
-    const updateData: Prisma.ProductUpdateInput = {
-      ...(data.code !== undefined && { code: data.code }),
-      ...(data.name !== undefined && { name: data.name }),
-      ...(data.category !== undefined && { category: data.category }),
-      ...(data.mill !== undefined && { mill: data.mill }),
-      ...(data.standard !== undefined && { standard: data.standard }),
-      ...(data.size !== undefined && { size: data.size }),
-      ...(data.defaultUnit !== undefined && { defaultUnit: data.defaultUnit }),
-      ...(data.allowedUnits !== undefined && { allowedUnits: data.allowedUnits }),
-      ...(data.pricePerKgToman !== undefined && {
-        pricePerKgToman: new Prisma.Decimal(data.pricePerKgToman),
-      }),
-      ...(data.priceExtraToman !== undefined && {
-        priceExtraToman: new Prisma.Decimal(data.priceExtraToman),
-      }),
-      ...(data.stockKg !== undefined && {
-        stockKg: new Prisma.Decimal(data.stockKg),
-      }),
-      ...(data.barcode !== undefined && { barcode: data.barcode }),
-    };
+      const currency = await resolveActiveCurrency(
+        this.prisma,
+        data.currencyCode ?? existing.currencyCode,
+      );
 
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: updateData,
+      let salesPriceUpdate: Prisma.Decimal | undefined;
+      if (data.salesPrice !== undefined) {
+        salesPriceUpdate = toDecimal(data.salesPrice, 'قیمت فروش');
+        assertCurrencyPrecision(salesPriceUpdate, currency.decimals, currency.code, 'قیمت فروش');
+      }
+
+      let priceExtraUpdate: Prisma.Decimal | undefined;
+      if (data.priceExtra !== undefined) {
+        priceExtraUpdate = toDecimal(data.priceExtra, 'مازاد قیمت');
+        assertCurrencyPrecision(priceExtraUpdate, currency.decimals, currency.code, 'مازاد قیمت');
+      }
+
+      const nextDefaultUomId = data.defaultSalesUomId ?? existing.defaultSalesUomId;
+      const nextAllowedInput = data.allowedSalesUomIds ?? existing.allowedSalesUomIds;
+      let updatedAllowedUomIds: string[] | null = null;
+      if (data.defaultSalesUomId !== undefined || data.allowedSalesUomIds !== undefined) {
+        updatedAllowedUomIds = await this.validateSalesUoms(nextDefaultUomId, nextAllowedInput);
+        await this.prisma.productSalesUom.deleteMany({ where: { productId: id } });
+      }
+
+      const updated = await this.prisma.product.update({
+        where: { id },
+        data: {
+          ...(data.code !== undefined && { code: data.code }),
+          ...(data.name !== undefined && { name: data.name }),
+          ...(data.category !== undefined && { category: data.category }),
+          ...(data.mill !== undefined && { mill: data.mill }),
+          ...(data.standard !== undefined && { standard: data.standard }),
+          ...(data.size !== undefined && { size: data.size }),
+          ...(data.defaultSalesUomId !== undefined && {
+            defaultSalesUomId: data.defaultSalesUomId,
+          }),
+          ...(data.currencyCode !== undefined && { currencyCode: currency.code }),
+          ...(salesPriceUpdate !== undefined && { salesPrice: salesPriceUpdate }),
+          ...(priceExtraUpdate !== undefined && { priceExtra: priceExtraUpdate }),
+          ...(data.barcode !== undefined && { barcode: data.barcode }),
+          ...(updatedAllowedUomIds !== null && {
+            salesUoms: {
+              create: updatedAllowedUomIds.map((uomId) => ({ uomId })),
+            },
+          }),
+        },
+        include: this.productInclude,
+      });
+
+      return this.formatProduct(updated);
     });
-
-    return this.formatProduct(updated);
   }
 
   async delete(id: string) {
@@ -437,28 +577,18 @@ export class ProductsService {
     return { success: true };
   }
 
-  // ───────────── Odoo 17 Smart Buttons Metrics ─────────────
-
-  async getMetrics(id: string) {
-    const product = await this.findById(id);
-
-    return {
-      onHandKg: Number(product.stockKg),
-      forecastedKg: Number(product.forecastedKg || product.stockKg),
-      soldQtyKg: Number(product.soldQtyKg || 0),
-      purchasedQtyKg: Number(product.purchasedQtyKg || 0),
-    };
-  }
-
   private formatTemplate(
     t: ProductTemplate & {
       category?: ProductCategory | null;
       uom?: Uom | null;
       purchaseUom?: Uom | null;
-      variants?: Product[];
-      supplierInfos?: SupplierInfo[];
+      currency?: { code: string; decimals: number } | null;
+      variants?: ProductWithRelations[];
+      supplierInfos?: Array<SupplierInfo & { currency?: { decimals: number } | null }>;
     },
   ) {
+    const decimals = t.currency?.decimals ?? 0;
+
     return {
       id: t.id,
       name: t.name,
@@ -468,8 +598,9 @@ export class ProductsService {
       categoryName: t.category?.name,
       defaultCode: t.defaultCode,
       barcode: t.barcode,
-      salesPriceToman: Number(t.salesPriceToman),
-      costPriceToman: Number(t.costPriceToman),
+      currencyCode: t.currencyCode,
+      salesPrice: formatMoney(t.salesPrice, decimals),
+      costPrice: formatMoney(t.costPrice, decimals),
       uomId: t.uomId,
       uomName: t.uom?.name,
       purchaseUomId: t.purchaseUomId,
@@ -479,17 +610,17 @@ export class ProductsService {
       descriptionSale: t.descriptionSale,
       descriptionPurchase: t.descriptionPurchase,
       internalNotes: t.internalNotes,
-      weightKg: t.weightKg ? Number(t.weightKg) : null,
+      weightKg: formatDecimalTrimmed(t.weightKg),
       isActive: t.isActive,
       variantsCount: t.variants?.length ?? 0,
-      variants: t.variants?.map((v: Product) => this.formatProduct(v)),
-      supplierInfos: t.supplierInfos?.map((s: SupplierInfo) => ({
+      variants: t.variants?.map((v) => this.formatProduct(v)),
+      supplierInfos: t.supplierInfos?.map((s) => ({
         id: s.id,
         vendorId: s.vendorId,
         vendorName: s.vendorName,
-        priceToman: Number(s.priceToman),
-        currency: s.currency,
-        minQuantity: Number(s.minQuantity),
+        price: formatMoney(s.price, s.currency?.decimals ?? decimals),
+        currencyCode: s.currencyCode,
+        minQuantity: s.minQuantity.toString(),
         leadTimeDays: s.leadTimeDays,
       })),
       createdAt: t.createdAt instanceof Date ? t.createdAt.toISOString() : t.createdAt,
@@ -502,29 +633,15 @@ export class ProductsService {
     };
   }
 
-  private formatProduct(p: {
-    id: string;
-    templateId?: string | null;
-    code: string;
-    name: string;
-    category: ProductCategoryType;
-    mill: string;
-    standard: string;
-    size: string;
-    defaultUnit: string;
-    allowedUnits: unknown;
-    pricePerKgToman: Prisma.Decimal;
-    priceExtraToman?: Prisma.Decimal;
-    stockKg: Prisma.Decimal;
-    forecastedKg?: Prisma.Decimal;
-    soldQtyKg?: Prisma.Decimal;
-    purchasedQtyKg?: Prisma.Decimal;
-    barcode?: string | null;
-    isActive: boolean;
-    createdAt: Date;
-    updatedAt: Date;
-    deletedAt: Date | null;
-  }) {
+  private formatProduct(p: ProductWithRelations) {
+    const decimals = p.currency?.decimals ?? 0;
+    const allowedUoms = (p.salesUoms ?? []).map((su) => ({
+      id: su.uom.id,
+      name: su.uom.name,
+      categoryId: su.uom.categoryId,
+      categoryName: su.uom.category?.name,
+    }));
+
     return {
       id: p.id,
       templateId: p.templateId ?? null,
@@ -534,21 +651,30 @@ export class ProductsService {
       mill: p.mill,
       standard: p.standard,
       size: p.size,
-      defaultUnit: p.defaultUnit,
-      allowedUnits: Array.isArray(p.allowedUnits)
-        ? p.allowedUnits
-        : JSON.parse((p.allowedUnits as string) || '[]'),
-      pricePerKgToman: p.pricePerKgToman.toNumber(),
-      priceExtraToman: p.priceExtraToman ? p.priceExtraToman.toNumber() : 0,
-      stockKg: p.stockKg.toNumber(),
-      forecastedKg: p.forecastedKg ? p.forecastedKg.toNumber() : p.stockKg.toNumber(),
-      soldQtyKg: p.soldQtyKg ? p.soldQtyKg.toNumber() : 0,
-      purchasedQtyKg: p.purchasedQtyKg ? p.purchasedQtyKg.toNumber() : 0,
+      defaultSalesUomId: p.defaultSalesUomId,
+      defaultSalesUom: p.defaultSalesUom
+        ? {
+            id: p.defaultSalesUom.id,
+            name: p.defaultSalesUom.name,
+            categoryId: p.defaultSalesUom.categoryId,
+            categoryName: p.defaultSalesUom.category?.name,
+          }
+        : undefined,
+      allowedSalesUomIds:
+        allowedUoms.length > 0 ? allowedUoms.map((u) => u.id) : [p.defaultSalesUomId],
+      allowedSalesUoms: allowedUoms,
+      currencyCode: p.currencyCode,
+      salesPrice: formatMoney(p.salesPrice, decimals),
+      priceExtra: formatMoney(p.priceExtra, decimals),
       barcode: p.barcode ?? null,
       isActive: p.isActive,
-      createdAt: p.createdAt.toISOString(),
-      updatedAt: p.updatedAt.toISOString(),
-      deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
+      createdAt: p.createdAt instanceof Date ? p.createdAt.toISOString() : p.createdAt,
+      updatedAt: p.updatedAt instanceof Date ? p.updatedAt.toISOString() : p.updatedAt,
+      deletedAt: p.deletedAt
+        ? p.deletedAt instanceof Date
+          ? p.deletedAt.toISOString()
+          : p.deletedAt
+        : null,
     };
   }
 }

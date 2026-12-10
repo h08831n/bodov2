@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Button, Card } from '@bodo/ui';
 import { api } from '../api/client';
-import type { DailyPrice, ProductCategoryType } from '@bodo/contracts';
+import type { DailyPrice, ProductCategoryType, Uom } from '@bodo/contracts';
 
 const CATEGORIES: Array<{ key: string; label: string }> = [
   { key: 'ALL', label: 'همه مقاطع' },
@@ -27,6 +27,7 @@ const CATEGORIES: Array<{ key: string; label: string }> = [
 
 export function PricingModule() {
   const [prices, setPrices] = useState<DailyPrice[]>([]);
+  const [uoms, setUoms] = useState<Uom[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedDate, setSelectedDate] = useState<string>(
     () => new Date().toISOString().split('T')[0] ?? '',
@@ -46,29 +47,11 @@ export function PricingModule() {
       mill: string;
       size: string;
       standard: string;
-      unit: string;
-      priceToman: number;
+      uomId: string;
+      currencyCode: string;
+      price: string;
     }>
-  >([
-    {
-      productName: 'میلگرد ۱۴',
-      category: 'REBAR',
-      mill: 'ذوب آهن اصفهان',
-      size: '14',
-      standard: 'A3',
-      unit: 'کیلوگرم',
-      priceToman: 26500,
-    },
-    {
-      productName: 'تیرآهن ۱۶',
-      category: 'BEAM',
-      mill: 'ذوب آهن اصفهان',
-      size: '16',
-      standard: 'IPE',
-      unit: 'شاخه',
-      priceToman: 4850000,
-    },
-  ]);
+  >([]);
 
   // History Modal
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState<boolean>(false);
@@ -78,13 +61,43 @@ export function PricingModule() {
   const loadPrices = async () => {
     setIsLoading(true);
     try {
-      const data = await api.pricing.list({
-        date: selectedDate || undefined,
-        category:
-          selectedCategory !== 'ALL' ? (selectedCategory as ProductCategoryType) : undefined,
-        search: searchQuery.trim() || undefined,
-      });
+      const [data, fetchedUoms] = await Promise.all([
+        api.pricing.list({
+          date: selectedDate || undefined,
+          category:
+            selectedCategory !== 'ALL' ? (selectedCategory as ProductCategoryType) : undefined,
+          search: searchQuery.trim() || undefined,
+        }),
+        uoms.length === 0 ? api.products.listUoms() : Promise.resolve(uoms),
+      ]);
       setPrices(data);
+      if (uoms.length === 0 && fetchedUoms.length > 0) {
+        setUoms(fetchedUoms);
+        const kg = fetchedUoms.find((u) => u.name === 'کیلوگرم') ?? fetchedUoms[0]!;
+        const branch = fetchedUoms.find((u) => u.name === 'شاخه') ?? kg;
+        setBatchItems([
+          {
+            productName: 'میلگرد ۱۴',
+            category: 'REBAR',
+            mill: 'ذوب آهن اصفهان',
+            size: '14',
+            standard: 'A3',
+            uomId: kg.id,
+            currencyCode: 'IRT',
+            price: '26500',
+          },
+          {
+            productName: 'تیرآهن ۱۶',
+            category: 'BEAM',
+            mill: 'ذوب آهن اصفهان',
+            size: '16',
+            standard: 'IPE',
+            uomId: branch.id,
+            currencyCode: 'IRT',
+            price: '4850000',
+          },
+        ]);
+      }
     } catch (err) {
       console.error('Error loading daily prices:', err);
     } finally {
@@ -116,16 +129,25 @@ export function PricingModule() {
   };
 
   const handleSaveBatch = async () => {
-    const valid = batchItems.filter((i) => i.productName.trim() && i.priceToman > 0);
+    const valid = batchItems.filter((i) => i.productName.trim() && i.uomId && Number(i.price) > 0);
     if (valid.length === 0) {
-      alert('حداقل یک ردیف قیمت با نرخ معتبر الزامی است');
+      alert('حداقل یک ردیف قیمت با نرخ و واحد معتبر الزامی است');
       return;
     }
 
     try {
       await api.pricing.batchCreate({
         date: batchDate,
-        prices: valid,
+        prices: valid.map((v) => ({
+          productName: v.productName,
+          category: v.category,
+          mill: v.mill,
+          size: v.size,
+          standard: v.standard,
+          uomId: v.uomId,
+          currencyCode: v.currencyCode,
+          price: v.price,
+        })),
       });
       setIsBatchModalOpen(false);
       setSelectedDate(batchDate);
@@ -282,7 +304,7 @@ export function PricingModule() {
                 <th className="py-3 px-4 font-semibold">سایز / ضخامت</th>
                 <th className="py-3 px-4 font-semibold">استاندارد</th>
                 <th className="py-3 px-4 font-semibold">واحد</th>
-                <th className="py-3 px-4 font-semibold">نرخ روز (تومان)</th>
+                <th className="py-3 px-4 font-semibold">نرخ روز</th>
                 <th className="py-3 px-4 font-semibold">نرخ دیروز</th>
                 <th className="py-3 px-4 font-semibold">نوسان روزانه</th>
                 <th className="py-3 px-4 font-semibold text-center">سوابق</th>
@@ -303,14 +325,14 @@ export function PricingModule() {
                   </td>
                   <td className="py-3 px-4 font-mono">{p.size || '—'}</td>
                   <td className="py-3 px-4 font-mono">{p.standard || '—'}</td>
-                  <td className="py-3 px-4 text-slate-500">{p.unit}</td>
+                  <td className="py-3 px-4 text-slate-500">{p.uomName || '—'}</td>
                   <td className="py-3 px-4 font-mono font-bold text-amber-600 dark:text-amber-400 text-sm">
-                    {Number(p.priceToman).toLocaleString('fa-IR')}
+                    {p.price} {p.currencySymbol || p.currencyCode}
                   </td>
                   <td className="py-3 px-4 font-mono text-slate-500">
-                    {p.prevPriceToman ? Number(p.prevPriceToman).toLocaleString('fa-IR') : '—'}
+                    {p.prevPrice ? `${p.prevPrice} ${p.currencySymbol || p.currencyCode}` : '—'}
                   </td>
-                  <td className="py-3 px-4">{formatPriceChange(p.priceChangeToman)}</td>
+                  <td className="py-3 px-4">{formatPriceChange(p.priceChange)}</td>
                   <td className="py-3 px-4 text-center">
                     <button
                       onClick={() => handleShowHistory(p.productName, p.mill)}
@@ -433,13 +455,14 @@ export function PricingModule() {
                       </td>
                       <td className="p-1.5">
                         <input
-                          type="number"
-                          value={item.priceToman}
+                          type="text"
+                          inputMode="decimal"
+                          value={item.price}
                           onChange={(e) => {
                             const next = [...batchItems];
                             const current = next[idx];
                             if (current) {
-                              current.priceToman = Number(e.target.value);
+                              current.price = e.target.value;
                               setBatchItems(next);
                             }
                           }}
@@ -472,8 +495,9 @@ export function PricingModule() {
                     mill: '',
                     size: '',
                     standard: '',
-                    unit: 'کیلوگرم',
-                    priceToman: 0,
+                    uomId: uoms[0]?.id || '',
+                    currencyCode: 'IRT',
+                    price: '0',
                   },
                 ])
               }
@@ -524,9 +548,9 @@ export function PricingModule() {
                 >
                   <span className="font-mono text-slate-500">{h.date}</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                    {Number(h.priceToman).toLocaleString('fa-IR')} تومان
+                    {h.price} {h.currencySymbol || h.currencyCode}
                   </span>
-                  <div>{formatPriceChange(h.priceChangeToman)}</div>
+                  <div>{formatPriceChange(h.priceChange)}</div>
                 </div>
               ))}
             </div>
