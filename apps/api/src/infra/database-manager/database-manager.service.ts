@@ -183,7 +183,12 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
     try {
       // 1. Run migrations
       await onProgress?.(30, 'migrate', 'اجرای مایگریشن‌های اسکیما...');
-      await this.migrationRunner.upgrade(tempDbName);
+      const migrationResult = await this.migrationRunner.upgrade(tempDbName);
+      if (!migrationResult.success) {
+        throw new Error(
+          migrationResult.error || `Schema migration failed for temporary database "${tempDbName}"`,
+        );
+      }
 
       // 2. Seed baseline
       await onProgress?.(60, 'seed', 'ثبت داده‌های پایه...');

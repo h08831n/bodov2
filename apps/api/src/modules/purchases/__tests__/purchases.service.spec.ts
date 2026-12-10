@@ -6,13 +6,41 @@ import { BadRequestException } from '@nestjs/common';
 describe('PurchasesService', () => {
   let service: PurchasesService;
   let mockPrisma: {
-    purchaseOrder: Record<string, jest.Mock>;
-    purchaseOrderLine: Record<string, jest.Mock>;
-    purchaseSaleAllocation: Record<string, jest.Mock>;
-    saleOrderLine: Record<string, jest.Mock>;
-    sourcingInquiry: Record<string, jest.Mock>;
-    sourcingInquiryLine: Record<string, jest.Mock>;
-    sequence: Record<string, jest.Mock>;
+    purchaseOrder: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    purchaseOrderLine: {
+      createMany: jest.Mock;
+      deleteMany: jest.Mock;
+      findUnique: jest.Mock;
+      update: jest.Mock;
+    };
+    purchaseSaleAllocation: {
+      create: jest.Mock;
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+      update: jest.Mock;
+    };
+    saleOrderLine: {
+      findUnique: jest.Mock;
+      update: jest.Mock;
+    };
+    sourcingInquiry: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+    };
+    sourcingInquiryLine: {
+      createMany: jest.Mock;
+    };
+    sequence: {
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;
@@ -389,7 +417,7 @@ describe('PurchasesService', () => {
 
       expect(result.inquiryNo).toBe('INQ-2026-00003');
       expect(result.title).toBe('استعلام تیرآهن پروژه چیتگر');
-      expect(result.lines?.[0].quantity).toBe(50000);
+      expect(result.lines?.[0]!.quantity).toBe(50000);
     });
   });
 });

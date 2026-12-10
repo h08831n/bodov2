@@ -7,7 +7,12 @@ import { BadRequestException } from '@nestjs/common';
 describe('CrmService', () => {
   let service: CrmService;
   let mockPrisma: {
-    crmLead: Record<string, jest.Mock>;
+    crmLead: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;

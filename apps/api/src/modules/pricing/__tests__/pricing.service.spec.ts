@@ -5,7 +5,11 @@ import { Prisma } from '@prisma/client';
 describe('PricingService', () => {
   let service: PricingService;
   let mockPrisma: {
-    dailyPrice: Record<string, jest.Mock>;
+    dailyPrice: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;
@@ -76,9 +80,9 @@ describe('PricingService', () => {
       });
 
       expect(res).toHaveLength(1);
-      expect(res[0].priceToman).toBe(25500);
-      expect(res[0].prevPriceToman).toBe(25000);
-      expect(res[0].priceChangeToman).toBe(500);
+      expect(res[0]!.priceToman).toBe(25500);
+      expect(res[0]!.prevPriceToman).toBe(25000);
+      expect(res[0]!.priceChangeToman).toBe(500);
     });
   });
 
@@ -126,8 +130,8 @@ describe('PricingService', () => {
       });
 
       expect(res).toHaveLength(1);
-      expect(res[0].priceChangeToman).toBe(0);
-      expect(res[0].priceToman).toBe(4500000);
+      expect(res[0]!.priceChangeToman).toBe(0);
+      expect(res[0]!.priceToman).toBe(4500000);
     });
   });
 

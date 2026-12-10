@@ -5,7 +5,14 @@ import { NotFoundException } from '@nestjs/common';
 
 describe('ContactsService', () => {
   let service: ContactsService;
-  let mockPrisma: { contact: Record<string, jest.Mock> };
+  let mockPrisma: {
+    contact: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+  };
   let mockTenantPrisma: TenantPrismaService;
 
   beforeEach(() => {
@@ -105,7 +112,7 @@ describe('ContactsService', () => {
         }),
       );
       expect(result).toHaveLength(1);
-      expect(result[0].name).toBe('شرکت فولاد مهر');
+      expect(result[0]!.name).toBe('شرکت فولاد مهر');
     });
   });
 

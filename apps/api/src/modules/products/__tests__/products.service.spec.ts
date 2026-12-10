@@ -6,11 +6,32 @@ import { NotFoundException, ConflictException } from '@nestjs/common';
 describe('ProductsService (Odoo 17 Product Models)', () => {
   let service: ProductsService;
   let mockPrisma: {
-    product: Record<string, jest.Mock>;
-    productTemplate: Record<string, jest.Mock>;
-    productCategory: Record<string, jest.Mock>;
-    productAttribute: Record<string, jest.Mock>;
-    supplierInfo: Record<string, jest.Mock>;
+    product: {
+      create: jest.Mock;
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    productTemplate: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    productCategory: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findUnique: jest.Mock;
+    };
+    productAttribute: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+    };
+    supplierInfo: {
+      create: jest.Mock;
+      delete: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
 

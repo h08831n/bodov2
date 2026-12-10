@@ -39,12 +39,13 @@ describe('HTTP Multi-Tenant End-to-End Isolation (Tests 2, 3, 4, 5, 17)', () => 
       database: 'postgres',
     });
 
-    // 1. Prepare two clean tenant databases with schema and distinct company names
-    const migrationSqlPath = path.resolve(
-      __dirname,
-      '../../prisma/migrations/0001_init/migration.sql',
-    );
-    const migrationSql = fs.readFileSync(migrationSqlPath, 'utf8');
+    // 1. Prepare two clean tenant databases with full schema migrations and distinct company names
+    const migrationsDir = path.resolve(__dirname, '../../prisma/migrations');
+    const migrationDirs = fs
+      .readdirSync(migrationsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .sort();
 
     for (const [db, companyName] of [
       [dbA, 'شرکت فولاد البرز (A)'],
@@ -53,7 +54,7 @@ describe('HTTP Multi-Tenant End-to-End Isolation (Tests 2, 3, 4, 5, 17)', () => 
       await superuserPool.query(`DROP DATABASE IF EXISTS ${db} WITH (FORCE);`);
       await superuserPool.query(`CREATE DATABASE ${db} OWNER erp_migrator;`);
 
-      // Run migration as erp_migrator
+      // Run all migrations sequentially as erp_migrator
       const migClient = new pg.Client({
         host,
         port,
@@ -62,7 +63,12 @@ describe('HTTP Multi-Tenant End-to-End Isolation (Tests 2, 3, 4, 5, 17)', () => 
         database: db,
       });
       await migClient.connect();
-      await migClient.query(migrationSql);
+      for (const dir of migrationDirs) {
+        const sqlPath = path.join(migrationsDir, dir, 'migration.sql');
+        if (fs.existsSync(sqlPath)) {
+          await migClient.query(fs.readFileSync(sqlPath, 'utf8'));
+        }
+      }
       await migClient.end();
 
       // Seed baseline data

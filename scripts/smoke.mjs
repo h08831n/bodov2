@@ -9,62 +9,47 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 
-// Load environment variables
-const envFile = path.resolve(projectRoot, '.env');
-const envExample = path.resolve(projectRoot, '.env.example');
-const envPath = fs.existsSync(envFile) ? envFile : envExample;
-const envContent = fs.readFileSync(envPath, 'utf8');
+function loadEnv() {
+  const envFile = path.resolve(projectRoot, '.env');
+  const envExample = path.resolve(projectRoot, '.env.example');
+  const envPath = fs.existsSync(envFile) ? envFile : envExample;
+  const envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
 
-const env = {};
-for (const line of envContent.split(/\r?\n/)) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#')) continue;
-  const idx = trimmed.indexOf('=');
-  if (idx > 0) {
-    const key = trimmed.substring(0, idx).trim();
-    const val = trimmed.substring(idx + 1).trim();
-    env[key] = val;
+  const env = {};
+  for (const line of envContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const idx = trimmed.indexOf('=');
+    if (idx > 0) {
+      const key = trimmed.substring(0, idx).trim();
+      const val = trimmed.substring(idx + 1).trim();
+      env[key] = val;
+    }
   }
+  return env;
 }
-
-const API_PORT = process.env.PORT || env.PORT || 3000;
-const BASE_URL = `http://localhost:${API_PORT}`;
-const RANDOM_SUFFIX = Math.random().toString(36).substring(2, 8);
-const TEMP_SLUG = `smk_${RANDOM_SUFFIX}`;
-const TEMP_DB = `erp_${TEMP_SLUG}`;
-const ADMIN_USER = 'smoke_admin';
-const ADMIN_PASS = 'SmokeSecurePassword2026!';
-const MASTER_PASS = process.env.MASTER_PASSWORD || env.MASTER_PASSWORD || process.env.MASTER_PASSWORD_INITIAL || env.MASTER_PASSWORD_INITIAL || 'MasterSecurePassword2026!';
-
-const PG_HOST = process.env.POSTGRES_HOST || env.POSTGRES_HOST || '127.0.0.1';
-const PG_PORT = parseInt(process.env.POSTGRES_PORT || env.POSTGRES_PORT || '5433', 10);
-const PG_USER = process.env.POSTGRES_USER || env.POSTGRES_USER || 'postgres';
-const PG_PASSWORD = process.env.POSTGRES_PASSWORD || env.POSTGRES_PASSWORD || 'postgres';
-
-let apiProcess = null;
-let workerProcess = null;
 
 function logStep(name, ok, detail = '') {
   const symbol = ok ? '\x1b[32m✓\x1b[0m' : '\x1b[31m✗\x1b[0m';
   console.log(`  ${symbol} ${name}${detail ? ` (${detail})` : ''}`);
 }
 
-async function sleep(ms) {
+async function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function isApiHealthy() {
+async function isApiHealthy(baseUrl, fetchImpl) {
   try {
-    const res = await fetch(`${BASE_URL}/health/live`);
+    const res = await fetchImpl(`${baseUrl}/health/live`);
     return res.status === 200;
   } catch {
     return false;
   }
 }
 
-async function ensureApiRunning() {
-  if (await isApiHealthy()) {
-    return false; // Already running externally
+async function defaultEnsureApiRunning({ baseUrl, env, fetchImpl, sleepFn }) {
+  if (await isApiHealthy(baseUrl, fetchImpl)) {
+    return { startedByUs: false, apiProcess: null, workerProcess: null };
   }
 
   console.log('  [info] Starting local API server and background worker...');
@@ -74,12 +59,13 @@ async function ensureApiRunning() {
     throw new Error('apps/api/dist/main.js not found. Run pnpm build first.');
   }
 
-  apiProcess = spawn(process.execPath, [mainScript], {
+  const apiProcess = spawn(process.execPath, [mainScript], {
     cwd: projectRoot,
     env: { ...env, ...process.env, NODE_ENV: 'development' },
     stdio: 'ignore',
   });
 
+  let workerProcess = null;
   if (fs.existsSync(workerScript)) {
     workerProcess = spawn(process.execPath, [workerScript], {
       cwd: projectRoot,
@@ -89,298 +75,411 @@ async function ensureApiRunning() {
   }
 
   for (let i = 0; i < 30; i++) {
-    if (await isApiHealthy()) {
-      return true; // Started by us
+    if (await isApiHealthy(baseUrl, fetchImpl)) {
+      return { startedByUs: true, apiProcess, workerProcess };
     }
-    await sleep(1000);
+    await sleepFn(1000);
   }
   throw new Error('API failed to become healthy within 30 seconds.');
 }
 
-async function runSmoke() {
+async function defaultCheckLeftoverDb({ pgConfig, dbName }) {
+  const pool = new pg.Pool({
+    host: pgConfig.host,
+    port: pgConfig.port,
+    user: pgConfig.user,
+    password: pgConfig.password,
+    database: 'postgres',
+  });
+  try {
+    const checkPgRes = await pool.query(`SELECT 1 FROM pg_database WHERE datname = $1;`, [dbName]);
+    return (checkPgRes.rowCount ?? 0) > 0;
+  } finally {
+    await pool.end();
+  }
+}
+
+async function defaultDropDbFallback({ pgConfig, dbName }) {
+  const pool = new pg.Pool({
+    host: pgConfig.host,
+    port: pgConfig.port,
+    user: pgConfig.user,
+    password: pgConfig.password,
+    database: 'postgres',
+  });
+  try {
+    await pool.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`,
+      [dbName],
+    );
+    await pool.query(`DROP DATABASE IF EXISTS "${dbName}";`);
+  } finally {
+    await pool.end();
+  }
+}
+
+async function waitForJob({ baseUrl, adminToken, jobId, fetchImpl, sleepFn, maxAttempts = 60 }) {
+  for (let i = 0; i < maxAttempts; i++) {
+    const jobRes = await fetchImpl(`${baseUrl}/v1/admin/jobs/${jobId}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (jobRes.status === 200) {
+      const job = await jobRes.json();
+      if (job.status === 'completed') {
+        return { completed: true };
+      }
+      if (job.status === 'failed') {
+        return { completed: false, error: job.error || 'Unknown error' };
+      }
+    }
+    await sleepFn(1000);
+  }
+  return { completed: false, error: 'Job timed out' };
+}
+
+export async function runSmoke(options = {}) {
+  const env = options.env || loadEnv();
+  const apiPort = options.port || process.env.PORT || env.PORT || 3000;
+  const baseUrl = options.baseUrl || `http://localhost:${apiPort}`;
+  const randomSuffix = options.randomSuffix || Math.random().toString(36).substring(2, 8);
+  const tempSlug = options.tempSlug || `smk_${randomSuffix}`;
+  const tempDb = `erp_${tempSlug}`;
+  const adminUser = options.adminUser || 'smoke_admin';
+  const adminPass = options.adminPass || 'SmokeSecurePassword2026!';
+  const masterPass =
+    options.masterPass ||
+    process.env.MASTER_PASSWORD ||
+    env.MASTER_PASSWORD ||
+    process.env.MASTER_PASSWORD_INITIAL ||
+    env.MASTER_PASSWORD_INITIAL ||
+    'MasterSecurePassword2026!';
+
+  const pgConfig = options.pgConfig || {
+    host: process.env.POSTGRES_HOST || env.POSTGRES_HOST || '127.0.0.1',
+    port: parseInt(process.env.POSTGRES_PORT || env.POSTGRES_PORT || '5433', 10),
+    user: process.env.POSTGRES_USER || env.POSTGRES_USER || 'postgres',
+    password: process.env.POSTGRES_PASSWORD || env.POSTGRES_PASSWORD || 'postgres',
+  };
+
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const sleepFn = options.sleepFn || defaultSleep;
+  const ensureApiRunningFn = options.ensureApiRunningFn || defaultEnsureApiRunning;
+  const checkLeftoverDbFn = options.checkLeftoverDbFn || defaultCheckLeftoverDb;
+  const dropDbFallbackFn = options.dropDbFallbackFn || defaultDropDbFallback;
+  const existsSyncFn = options.existsSyncFn || fs.existsSync;
+  const rmSyncFn = options.rmSyncFn || fs.rmSync;
+  const logStepFn = options.logStepFn || logStep;
+  const filestorePath =
+    options.filestorePath ||
+    path.resolve(projectRoot, env.FILESTORE_DIR || 'data/filestore', tempDb);
+
   console.log('\n========================================================');
   console.log(' bodo ERP - S1.6 End-to-End Authentication Smoke Test');
   console.log('========================================================\n');
 
-  let passed = true;
+  let passed = false;
+  let adminToken = null;
+  let dbProvisionAttempted = false;
+  let dbDeletedViaApi = false;
+  let apiProcess = null;
+  let workerProcess = null;
 
   try {
     // 1. Ensure API is running
-    await ensureApiRunning();
-    logStep('API server is live and responsive', true, `${BASE_URL}/health/live`);
+    const started = await ensureApiRunningFn({ baseUrl, env, fetchImpl, sleepFn });
+    apiProcess = started?.apiProcess || null;
+    workerProcess = started?.workerProcess || null;
+    logStepFn('API server is live and responsive', true, `${baseUrl}/health/live`);
 
     // 2. Master Admin Login
-    const adminLoginRes = await fetch(`${BASE_URL}/v1/admin/login`, {
+    const adminLoginRes = await fetchImpl(`${baseUrl}/v1/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: MASTER_PASS }),
+      body: JSON.stringify({ password: masterPass }),
     });
     if (adminLoginRes.status !== 200) {
-      logStep('Master Admin login', false, `HTTP ${adminLoginRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Master Admin login', false, `HTTP ${adminLoginRes.status}`);
+      return { passed: false, tempDb };
     }
     const adminLoginData = await adminLoginRes.json();
-    const adminToken = adminLoginData.token;
-    logStep('Master Admin login', true, 'Session token acquired');
+    adminToken = adminLoginData.token;
+    logStepFn('Master Admin login', true, 'Session token acquired');
 
     // Clean up if temp db already existed from an aborted run
-    await fetch(`${BASE_URL}/v1/admin/databases/${TEMP_DB}`, {
+    await fetchImpl(`${baseUrl}/v1/admin/databases/${tempDb}`, {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ confirmName: TEMP_DB }),
+      body: JSON.stringify({ confirmName: tempDb }),
     }).catch(() => {});
 
     // 3. Create Temporary Database via DB Manager
-    const createDbRes = await fetch(`${BASE_URL}/v1/admin/databases`, {
+    dbProvisionAttempted = true;
+    const createDbRes = await fetchImpl(`${baseUrl}/v1/admin/databases`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
-        name: TEMP_SLUG,
-        adminUsername: ADMIN_USER,
+        name: tempSlug,
+        adminUsername: adminUser,
         adminFullName: 'Smoke Admin',
-        adminPassword: ADMIN_PASS,
+        adminPassword: adminPass,
       }),
     });
 
     if (createDbRes.status !== 202) {
-      logStep('Provision temp database via DB Manager', false, `HTTP ${createDbRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Provision temp database via DB Manager', false, `HTTP ${createDbRes.status}`);
+      return { passed: false, tempDb };
     }
     const createJobData = await createDbRes.json();
-    const jobId = createJobData.jobId;
-
-    // Wait for provisioning job
-    let jobCompleted = false;
-    for (let i = 0; i < 60; i++) {
-      const jobRes = await fetch(`${BASE_URL}/v1/admin/jobs/${jobId}`, {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      if (jobRes.status === 200) {
-        const job = await jobRes.json();
-        if (job.status === 'completed') {
-          jobCompleted = true;
-          break;
-        } else if (job.status === 'failed') {
-          throw new Error(`Database creation job failed: ${job.error || 'Unknown error'}`);
-        }
-      }
-      await sleep(1000);
+    const createJobResult = await waitForJob({
+      baseUrl,
+      adminToken,
+      jobId: createJobData.jobId,
+      fetchImpl,
+      sleepFn,
+    });
+    if (!createJobResult.completed) {
+      logStepFn('Provision temp database via DB Manager', false, createJobResult.error);
+      return { passed: false, tempDb };
     }
-
-    if (!jobCompleted) {
-      logStep('Provision temp database via DB Manager', false, 'Job timed out');
-      passed = false;
-      return;
-    }
-    logStep('Provision temp database via DB Manager', true, `Database: "${TEMP_DB}"`);
+    logStepFn('Provision temp database via DB Manager', true, `Database: "${tempDb}"`);
 
     // 4. Login to new database with admin credentials
-    const tenantLoginRes = await fetch(`${BASE_URL}/v1/auth/login`, {
+    const tenantLoginRes = await fetchImpl(`${baseUrl}/v1/auth/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Database': TEMP_DB,
+        'X-Database': tempDb,
       },
       body: JSON.stringify({
-        username: ADMIN_USER,
-        password: ADMIN_PASS,
+        username: adminUser,
+        password: adminPass,
       }),
     });
 
     if (tenantLoginRes.status !== 200) {
-      logStep('Login as tenant administrator', false, `HTTP ${tenantLoginRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Login as tenant administrator', false, `HTTP ${tenantLoginRes.status}`);
+      return { passed: false, tempDb };
     }
 
     const tenantLoginData = await tenantLoginRes.json();
     const accessToken = tenantLoginData.accessToken;
     const cookieHeader = tenantLoginRes.headers.get('set-cookie');
     if (!accessToken || !cookieHeader) {
-      logStep('Login response format (accessToken & HttpOnly cookie)', false);
-      passed = false;
-      return;
+      logStepFn('Login response format (accessToken & HttpOnly cookie)', false);
+      return { passed: false, tempDb };
     }
-    logStep('Login as tenant administrator', true, 'Received accessToken and HttpOnly cookie');
+    logStepFn('Login as tenant administrator', true, 'Received accessToken and HttpOnly cookie');
 
-    // Extract cookie value for subsequent requests
     const cookieMatch = cookieHeader.match(/bodo_rt_[^=]+=([^;]+)/);
     const firstRefreshToken = cookieMatch ? cookieMatch[1] : null;
 
     // 5. Call GET /me with Bearer token
-    const meRes = await fetch(`${BASE_URL}/v1/auth/me`, {
+    const meRes = await fetchImpl(`${baseUrl}/v1/auth/me`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        'X-Database': TEMP_DB,
+        'X-Database': tempDb,
       },
     });
 
     if (meRes.status !== 200) {
-      logStep('GET /v1/auth/me profile verification', false, `HTTP ${meRes.status}`);
-      passed = false;
-      return;
+      logStepFn('GET /v1/auth/me profile verification', false, `HTTP ${meRes.status}`);
+      return { passed: false, tempDb };
     }
     const meData = await meRes.json();
-    if (meData.user.username !== ADMIN_USER || !Array.isArray(meData.permissions)) {
-      logStep('GET /v1/auth/me profile verification', false, 'Invalid user/permissions payload');
-      passed = false;
-      return;
+    if (meData.user?.username !== adminUser || !Array.isArray(meData.permissions)) {
+      logStepFn('GET /v1/auth/me profile verification', false, 'Invalid user/permissions payload');
+      return { passed: false, tempDb };
     }
-    logStep('GET /v1/auth/me profile verification', true, `User: ${meData.user.fullName}, Perms: ${meData.permissions.length}`);
+    logStepFn(
+      'GET /v1/auth/me profile verification',
+      true,
+      `User: ${meData.user.fullName}, Perms: ${meData.permissions.length}`,
+    );
 
     // 6. Token Rotation (POST /v1/auth/refresh)
-    const refreshRes = await fetch(`${BASE_URL}/v1/auth/refresh`, {
+    const refreshRes = await fetchImpl(`${baseUrl}/v1/auth/refresh`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Database': TEMP_DB,
-        Origin: BASE_URL,
-        Cookie: `bodo_rt_${TEMP_SLUG}=${firstRefreshToken}`,
+        'X-Database': tempDb,
+        Origin: baseUrl,
+        Cookie: `bodo_rt_${tempSlug}=${firstRefreshToken}`,
       },
       body: JSON.stringify({}),
     });
 
     if (refreshRes.status !== 200) {
-      logStep('Rotate refresh token (POST /v1/auth/refresh)', false, `HTTP ${refreshRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Rotate refresh token (POST /v1/auth/refresh)', false, `HTTP ${refreshRes.status}`);
+      return { passed: false, tempDb };
     }
     const refreshData = await refreshRes.json();
     const rotatedAccessToken = refreshData.accessToken;
-    const newCookieHeader = refreshRes.headers.get('set-cookie');
-    logStep('Rotate refresh token (POST /v1/auth/refresh)', true, 'Token rotated, new cookie issued');
+    logStepFn(
+      'Rotate refresh token (POST /v1/auth/refresh)',
+      true,
+      'Token rotated, new cookie issued',
+    );
 
     // 7. Refresh Token Reuse Detection
-    // Replay the first (old) refresh token; must be rejected with 401
-    const reuseRes = await fetch(`${BASE_URL}/v1/auth/refresh`, {
+    const reuseRes = await fetchImpl(`${baseUrl}/v1/auth/refresh`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Database': TEMP_DB,
-        Origin: BASE_URL,
-        Cookie: `bodo_rt_${TEMP_SLUG}=${firstRefreshToken}`,
+        'X-Database': tempDb,
+        Origin: baseUrl,
+        Cookie: `bodo_rt_${tempSlug}=${firstRefreshToken}`,
       },
       body: JSON.stringify({}),
     });
 
     if (reuseRes.status !== 401) {
-      logStep('Refresh token reuse rejection', false, `Expected 401, got ${reuseRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Refresh token reuse rejection', false, `Expected 401, got ${reuseRes.status}`);
+      return { passed: false, tempDb };
     }
-    logStep('Refresh token reuse rejection', true, 'Old refresh token strictly rejected with HTTP 401');
+    logStepFn(
+      'Refresh token reuse rejection',
+      true,
+      'Old refresh token strictly rejected with HTTP 401',
+    );
 
     // 8. Logout & Instant Access Token Revocation
-    const logoutRes = await fetch(`${BASE_URL}/v1/auth/logout`, {
+    const logoutRes = await fetchImpl(`${baseUrl}/v1/auth/logout`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${rotatedAccessToken}`,
-        'X-Database': TEMP_DB,
-        Origin: BASE_URL,
+        'X-Database': tempDb,
+        Origin: baseUrl,
       },
     });
 
     if (logoutRes.status !== 200) {
-      logStep('Logout current session', false, `HTTP ${logoutRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Logout current session', false, `HTTP ${logoutRes.status}`);
+      return { passed: false, tempDb };
     }
-    logStep('Logout current session', true, 'Session logged out and cleared');
+    logStepFn('Logout current session', true, 'Session logged out and cleared');
 
-    // Immediately verify that the logged-out access token is rejected
-    const afterLogoutRes = await fetch(`${BASE_URL}/v1/auth/me`, {
+    const afterLogoutRes = await fetchImpl(`${baseUrl}/v1/auth/me`, {
       headers: {
         Authorization: `Bearer ${rotatedAccessToken}`,
-        'X-Database': TEMP_DB,
+        'X-Database': tempDb,
       },
     });
 
     if (afterLogoutRes.status !== 401) {
-      logStep('Instant access token revocation check', false, `Expected 401, got ${afterLogoutRes.status}`);
-      passed = false;
-      return;
+      logStepFn(
+        'Instant access token revocation check',
+        false,
+        `Expected 401, got ${afterLogoutRes.status}`,
+      );
+      return { passed: false, tempDb };
     }
-    logStep('Instant access token revocation check', true, 'Logged out access token rejected immediately (HTTP 401)');
+    logStepFn(
+      'Instant access token revocation check',
+      true,
+      'Logged out access token rejected immediately (HTTP 401)',
+    );
 
     // 9. Delete Temporary Database via DB Manager
-    const deleteRes = await fetch(`${BASE_URL}/v1/admin/databases/${TEMP_DB}`, {
+    const deleteRes = await fetchImpl(`${baseUrl}/v1/admin/databases/${tempDb}`, {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ confirmName: TEMP_DB }),
+      body: JSON.stringify({ confirmName: tempDb }),
     });
 
     if (deleteRes.status !== 202) {
-      logStep('Delete temp database via DB Manager', false, `HTTP ${deleteRes.status}`);
-      passed = false;
-      return;
+      logStepFn('Delete temp database via DB Manager', false, `HTTP ${deleteRes.status}`);
+      return { passed: false, tempDb };
     }
 
     const deleteJobData = await deleteRes.json();
-    let deleteCompleted = false;
-    for (let i = 0; i < 60; i++) {
-      const jobRes = await fetch(`${BASE_URL}/v1/admin/jobs/${deleteJobData.jobId}`, {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      if (jobRes.status === 200) {
-        const job = await jobRes.json();
-        if (job.status === 'completed') {
-          deleteCompleted = true;
-          break;
-        } else if (job.status === 'failed') {
-          throw new Error(`Database deletion job failed: ${job.error || 'Unknown error'}`);
-        }
-      }
-      await sleep(1000);
+    const deleteJobResult = await waitForJob({
+      baseUrl,
+      adminToken,
+      jobId: deleteJobData.jobId,
+      fetchImpl,
+      sleepFn,
+    });
+    if (!deleteJobResult.completed) {
+      logStepFn('Delete temp database via DB Manager', false, deleteJobResult.error);
+      return { passed: false, tempDb };
     }
-
-    if (!deleteCompleted) {
-      logStep('Delete temp database via DB Manager', false, 'Job timed out');
-      passed = false;
-      return;
-    }
-    logStep('Delete temp database via DB Manager', true, `Database "${TEMP_DB}" dropped`);
+    dbDeletedViaApi = true;
+    logStepFn('Delete temp database via DB Manager', true, `Database "${tempDb}" dropped`);
 
     // 10. Assert Zero Leftover Artifacts (Postgres DB, filestore directory)
-    const pool = new pg.Pool({
-      host: PG_HOST,
-      port: PG_PORT,
-      user: PG_USER,
-      password: PG_PASSWORD,
-      database: 'postgres',
-    });
-
-    const checkPgRes = await pool.query(
-      `SELECT 1 FROM pg_database WHERE datname = $1;`,
-      [TEMP_DB],
-    );
-    await pool.end();
-
-    const filestorePath = path.resolve(projectRoot, 'data/filestore', TEMP_DB);
-    const hasLeftoverDb = checkPgRes.rowCount > 0;
-    const hasLeftoverFiles = fs.existsSync(filestorePath);
+    const hasLeftoverDb = await checkLeftoverDbFn({ pgConfig, dbName: tempDb });
+    const hasLeftoverFiles = existsSyncFn(filestorePath);
 
     if (hasLeftoverDb || hasLeftoverFiles) {
-      logStep('Zero leftover databases and files verification', false, `DB exists: ${hasLeftoverDb}, Files exist: ${hasLeftoverFiles}`);
-      passed = false;
-      return;
+      logStepFn(
+        'Zero leftover databases and files verification',
+        false,
+        `DB exists: ${hasLeftoverDb}, Files exist: ${hasLeftoverFiles}`,
+      );
+      return { passed: false, tempDb };
     }
-    logStep('Zero leftover databases and files verification', true, 'Clean teardown verified');
+    logStepFn('Zero leftover databases and files verification', true, 'Clean teardown verified');
 
+    passed = true;
+    return { passed: true, tempDb };
   } catch (err) {
     console.error('\n[FATAL ERROR during smoke test]:', err);
     passed = false;
+    return { passed: false, tempDb };
   } finally {
+    // Always clean up temporary database and filestore artifacts even when a step fails
+    if (dbProvisionAttempted && !dbDeletedViaApi) {
+      let deleted = false;
+      if (adminToken) {
+        try {
+          const cleanupRes = await fetchImpl(`${baseUrl}/v1/admin/databases/${tempDb}`, {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ confirmName: tempDb }),
+          });
+          if (cleanupRes.status === 202) {
+            const jobData = await cleanupRes.json();
+            const jobRes = await waitForJob({
+              baseUrl,
+              adminToken,
+              jobId: jobData.jobId,
+              fetchImpl,
+              sleepFn,
+            });
+            deleted = jobRes.completed;
+          } else if (cleanupRes.status === 404) {
+            deleted = true;
+          }
+        } catch {
+          // Fall back to direct Postgres cleanup below
+        }
+      }
+
+      if (!deleted) {
+        await dropDbFallbackFn({ pgConfig, dbName: tempDb }).catch(() => {});
+      }
+    }
+
+    if (existsSyncFn(filestorePath)) {
+      try {
+        rmSyncFn(filestorePath, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+
     if (apiProcess) {
       console.log('  [info] Stopping background API server...');
       apiProcess.kill('SIGTERM');
@@ -389,18 +488,26 @@ async function runSmoke() {
       console.log('  [info] Stopping background worker process...');
       workerProcess.kill('SIGTERM');
     }
-  }
 
-  console.log('\n========================================================');
-  if (passed) {
-    console.log(' \x1b[32mSUCCESS: All S1.6 smoke verification checks passed cleanly!\x1b[0m');
+    console.log('\n========================================================');
+    if (passed) {
+      console.log(' \x1b[32mSUCCESS: All S1.6 smoke verification checks passed cleanly!\x1b[0m');
+    } else {
+      console.log(' \x1b[31mFAILURE: One or more smoke checks failed!\x1b[0m');
+    }
     console.log('========================================================\n');
-    process.exit(0);
-  } else {
-    console.log(' \x1b[31mFAILURE: One or more smoke checks failed!\x1b[0m');
-    console.log('========================================================\n');
-    process.exit(1);
   }
 }
 
-runSmoke();
+export async function main(exitFn = process.exit, options = {}) {
+  const result = await runSmoke(options);
+  exitFn(result.passed ? 0 : 1);
+  return result;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error('\n[FATAL ERROR during smoke test]:', err);
+    process.exit(1);
+  });
+}

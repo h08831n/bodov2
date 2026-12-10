@@ -5,9 +5,21 @@ import { Prisma } from '@prisma/client';
 describe('SalesService', () => {
   let service: SalesService;
   let mockPrisma: {
-    saleOrder: Record<string, jest.Mock>;
-    saleOrderLine: Record<string, jest.Mock>;
-    sequence: Record<string, jest.Mock>;
+    saleOrder: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    saleOrderLine: {
+      createMany: jest.Mock;
+      deleteMany: jest.Mock;
+    };
+    sequence: {
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;
@@ -117,7 +129,7 @@ describe('SalesService', () => {
       expect(result.taxToman).toBe(28500000);
       expect(result.grandTotalToman).toBe(313500000);
       expect(result.lines).toHaveLength(1);
-      expect(result.lines[0].totalPriceToman).toBe(313500000);
+      expect(result.lines![0]!.totalPriceToman).toBe(313500000);
     });
   });
 

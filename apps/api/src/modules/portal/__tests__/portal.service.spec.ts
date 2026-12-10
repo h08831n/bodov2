@@ -6,7 +6,9 @@ import { NotFoundException } from '@nestjs/common';
 describe('PortalService', () => {
   let service: PortalService;
   let mockPrisma: {
-    saleOrder: Record<string, jest.Mock>;
+    saleOrder: {
+      findFirst: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
 
@@ -94,7 +96,7 @@ describe('PortalService', () => {
       expect(result.grandTotalToman).toBe(785000000);
       expect(result.shippingAddress).toBe('تهران، پروژه خلیج فارس، کارگاه ساختمانی');
       expect(result.lines).toHaveLength(1);
-      expect(result.lines[0].productName).toBe('تیرآهن ۱۸ ذوب آهن اصفهان');
+      expect(result.lines[0]!.productName).toBe('تیرآهن ۱۸ ذوب آهن اصفهان');
       expect(result.companyInfo).toBeDefined();
       expect(result.companyInfo?.name).toContain('فولادی');
     });

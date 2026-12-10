@@ -6,10 +6,23 @@ import { NotFoundException } from '@nestjs/common';
 describe('WeighbridgeService', () => {
   let service: WeighbridgeService;
   let mockPrisma: {
-    weighbridgeSlip: Record<string, jest.Mock>;
-    saleOrder: Record<string, jest.Mock>;
-    contact: Record<string, jest.Mock>;
-    sequence: Record<string, jest.Mock>;
+    weighbridgeSlip: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    saleOrder: {
+      findUnique: jest.Mock;
+    };
+    contact: {
+      findUnique: jest.Mock;
+    };
+    sequence: {
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+    };
   };
   let mockTenantPrisma: TenantPrismaService;
   let mockTxService: TenantTransactionService;
@@ -130,8 +143,8 @@ describe('WeighbridgeService', () => {
       const result = await service.list({ search: 'پارس' });
 
       expect(result.items).toHaveLength(1);
-      expect(result.items[0].customerName).toBe('پارس متال');
-      expect(result.items[0].netWeightKg).toBe(12500);
+      expect(result.items[0]!.customerName).toBe('پارس متال');
+      expect(result.items[0]!.netWeightKg).toBe(12500);
       expect(result.nextCursor).toBeNull();
     });
   });
@@ -188,8 +201,8 @@ describe('WeighbridgeService', () => {
 
       const result = await service.getBySaleOrderId('order-123');
       expect(result).toHaveLength(1);
-      expect(result[0].saleOrderNo).toBe('SO-1403-0005');
-      expect(result[0].netWeightKg).toBe(25000);
+      expect(result[0]!.saleOrderNo).toBe('SO-1403-0005');
+      expect(result[0]!.netWeightKg).toBe(25000);
     });
   });
 
