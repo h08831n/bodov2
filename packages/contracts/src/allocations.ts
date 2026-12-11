@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PositiveQuantityInputSchema } from './money.js';
 
 export const AllocationStatusSchema = z.enum(['COMMITTED', 'FULFILLED', 'RELEASED']);
 export type AllocationStatus = z.infer<typeof AllocationStatusSchema>;
@@ -50,7 +51,7 @@ export type PurchaseSaleAllocation = z.infer<typeof PurchaseSaleAllocationSchema
 export const CreateAllocationInputSchema = z.object({
   saleOrderLineId: z.string().uuid('شناسه ردیف فروش الزامی است'),
   purchaseOrderLineId: z.string().uuid('شناسه ردیف خرید الزامی است'),
-  allocatedQuantity: z.number().positive('مقدار تخصیص باید بزرگتر از صفر باشد'),
+  allocatedQuantity: PositiveQuantityInputSchema,
   notes: z.string().optional(),
 });
 export type CreateAllocationInput = z.input<typeof CreateAllocationInputSchema>;

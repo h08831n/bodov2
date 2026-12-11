@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  CurrencyCodeSchema,
+  DecimalStringSchema,
+  NonNegativeMoneyInputSchema,
+  PositiveQuantityInputSchema,
+} from './money.js';
 import { PurchaseOrderSchema } from './purchases.js';
 
 export const SourcingInquiryLineSchema = z.object({
@@ -7,9 +13,10 @@ export const SourcingInquiryLineSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
   productName: z.string(),
   mill: z.string(),
-  quantity: z.string().or(z.number()),
-  unit: z.string(),
-  targetPriceToman: z.string().or(z.number()).nullable().optional(),
+  uomId: z.string().uuid(),
+  uomName: z.string().optional(),
+  quantity: DecimalStringSchema,
+  targetPrice: DecimalStringSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -19,9 +26,9 @@ export const CreateSourcingInquiryLineInputSchema = z.object({
   productId: z.string().uuid().optional(),
   productName: z.string().min(1, 'نام کالا الزامی است'),
   mill: z.string().default(''),
-  quantity: z.number().positive('مقدار کالا باید بزرگتر از صفر باشد'),
-  unit: z.string().default('کیلوگرم'),
-  targetPriceToman: z.number().nonnegative().optional(),
+  uomId: z.string().uuid('شناسه واحد اندازه‌گیری الزامی است'),
+  quantity: PositiveQuantityInputSchema,
+  targetPrice: NonNegativeMoneyInputSchema.optional(),
 });
 export type CreateSourcingInquiryLineInput = z.input<typeof CreateSourcingInquiryLineInputSchema>;
 
@@ -31,6 +38,7 @@ export const SourcingInquirySchema = z.object({
   title: z.string(),
   stage: z.string(),
   saleOrderId: z.string().uuid().nullable().optional(),
+  currencyCode: z.string(),
   notes: z.string().nullable().optional(),
   lines: z.array(SourcingInquiryLineSchema).optional(),
   orders: z.array(PurchaseOrderSchema).optional(),
@@ -43,6 +51,7 @@ export type SourcingInquiry = z.infer<typeof SourcingInquirySchema>;
 export const CreateSourcingInquiryInputSchema = z.object({
   title: z.string().min(1, 'عنوان استعلام الزامی است'),
   saleOrderId: z.string().uuid().optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
   notes: z.string().optional(),
   lines: z
     .array(CreateSourcingInquiryLineInputSchema)
@@ -52,6 +61,7 @@ export type CreateSourcingInquiryInput = z.input<typeof CreateSourcingInquiryInp
 
 export const SourcingInquiryListQuerySchema = z.object({
   stage: z.string().optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
   search: z.string().optional(),
   limit: z.coerce.number().min(1).max(100).default(50),
 });

@@ -1,6 +1,6 @@
 import type { Request } from 'express';
 import { decodeJwt } from 'jose';
-import { DomainMap } from '../config-store/domain-map';
+import { DomainMap } from '../config-store';
 
 export interface TenantResolver {
   readonly name: string;

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  CurrencyCodeSchema,
+  DecimalStringSchema,
+  NonNegativeMoneyInputSchema,
+  NonNegativeWeightInputSchema,
+} from './money.js';
 
 export const CrmStageSchema = z.enum([
   'NEW',
@@ -19,8 +25,10 @@ export const CrmLeadSchema = z.object({
   contactPhone: z.string().nullable().optional(),
   stage: CrmStageSchema,
   priority: z.number().int().min(1).max(3).default(1),
-  expectedRevenueToman: z.string().or(z.number()),
-  expectedWeightKg: z.string().or(z.number()),
+  currencyCode: z.string(),
+  currencySymbol: z.string().optional(),
+  expectedRevenue: DecimalStringSchema,
+  expectedWeightKg: DecimalStringSchema.nullable().optional(),
   probability: z.number().int().min(0).max(100).default(20),
   salespersonId: z.string().uuid().nullable().optional(),
   salespersonName: z.string().nullable().optional(),
@@ -43,6 +51,7 @@ export const CrmLeadSchema = z.object({
       quotationNo: z.string(),
       orderNo: z.string().nullable().optional(),
       stage: z.string().optional(),
+      currencyCode: z.string().optional(),
     })
     .nullable()
     .optional(),
@@ -59,8 +68,9 @@ export const CreateCrmLeadInputSchema = z.object({
   contactPhone: z.string().optional(),
   stage: CrmStageSchema.default('NEW'),
   priority: z.number().int().min(1).max(3).default(1),
-  expectedRevenueToman: z.number().nonnegative().default(0),
-  expectedWeightKg: z.number().nonnegative().default(0),
+  currencyCode: CurrencyCodeSchema.optional(),
+  expectedRevenue: NonNegativeMoneyInputSchema.default('0'),
+  expectedWeightKg: NonNegativeWeightInputSchema.nullable().optional(),
   probability: z.number().int().min(0).max(100).default(20),
   tags: z.array(z.string()).default([]),
   notes: z.string().optional(),
@@ -74,8 +84,9 @@ export const UpdateCrmLeadInputSchema = z.object({
   contactName: z.string().min(1).optional(),
   contactPhone: z.string().optional(),
   priority: z.number().int().min(1).max(3).optional(),
-  expectedRevenueToman: z.number().nonnegative().optional(),
-  expectedWeightKg: z.number().nonnegative().optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
+  expectedRevenue: NonNegativeMoneyInputSchema.optional(),
+  expectedWeightKg: NonNegativeWeightInputSchema.nullable().optional(),
   probability: z.number().int().min(0).max(100).optional(),
   tags: z.array(z.string()).optional(),
   notes: z.string().optional(),
@@ -94,7 +105,26 @@ export const CrmLeadListQuerySchema = z.object({
   stage: CrmStageSchema.optional(),
   salespersonId: z.string().uuid().optional(),
   contactId: z.string().uuid().optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
   search: z.string().optional(),
   limit: z.coerce.number().min(1).max(100).default(50).optional(),
 });
 export type CrmLeadListQuery = z.infer<typeof CrmLeadListQuerySchema>;
+
+export const CrmPipelineCurrencyTotalSchema = z.object({
+  currencyCode: z.string(),
+  currencyName: z.string(),
+  currencySymbol: z.string(),
+  leadCount: z.number(),
+  totalRevenue: DecimalStringSchema,
+});
+export type CrmPipelineCurrencyTotal = z.infer<typeof CrmPipelineCurrencyTotalSchema>;
+
+export const CrmPipelineMetricsSchema = z.object({
+  totalsByCurrency: z.array(CrmPipelineCurrencyTotalSchema),
+  totalWeightKg: DecimalStringSchema.nullable(),
+  totalLeads: z.number(),
+  countsByStage: z.record(z.number()),
+  winRatePercent: z.number(),
+});
+export type CrmPipelineMetrics = z.infer<typeof CrmPipelineMetricsSchema>;

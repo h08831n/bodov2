@@ -23,7 +23,7 @@ interface PortalOrderViewProps {
 }
 
 export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifier, onBack }) => {
-  const [identifier, setIdentifier] = useState<string>(() => {
+  const [identifier] = useState<string>(() => {
     if (orderIdentifier) return orderIdentifier;
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
@@ -65,23 +65,8 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
     if (identifier) {
       fetchPortalOrder(identifier);
     } else {
-      // Default to trying first available quotation if none provided
-      api.sales
-        .list()
-        .then((quotes) => {
-          if (quotes && quotes.length > 0 && quotes[0]) {
-            const firstId = quotes[0].id;
-            setIdentifier(firstId);
-            fetchPortalOrder(firstId);
-          } else {
-            setIsLoading(false);
-            setError('هیچ پیش‌فاکتوری در دیتابیس شرکت جهت مشاهده در پورتال یافت نشد');
-          }
-        })
-        .catch(() => {
-          setIsLoading(false);
-          setError('لطفاً شماره سند یا توکن دسترسی پورتال را وارد فرمایید');
-        });
+      setIsLoading(false);
+      setError('لطفاً توکن معتبر دسترسی پورتال را در آدرس وارد فرمایید');
     }
   }, [identifier]);
 
@@ -140,8 +125,6 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
   }
 
   const stageInfo = stageLabels[order.stage] || { label: order.stage, variant: 'default' };
-  const totalWeight = Number(order.totalWeightKg ?? 0);
-  const totalTonnage = totalWeight > 0 ? (totalWeight / 1000).toFixed(2) : '0';
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 p-4 sm:p-6 print:p-0 print:max-w-none">
@@ -184,10 +167,16 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
                 {order.companyInfo?.name || 'بازرگانی آهن‌آلات و فولاد'}
               </h1>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {order.companyInfo?.address || 'تهران، بازار آهن شادآباد'} | تلفن:{' '}
-              <span className="font-mono">{order.companyInfo?.phone || '۰۲۱-۵۴۰۱۹۰۰۰'}</span>
-            </p>
+            {order.companyInfo?.address && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {order.companyInfo.address}{' '}
+                {order.companyInfo.phone && (
+                  <>
+                    | تلفن: <span className="font-mono">{order.companyInfo.phone}</span>
+                  </>
+                )}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col sm:items-end gap-1.5 text-xs text-slate-600 dark:text-slate-300">
@@ -230,13 +219,8 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
               <Building2 className="w-4 h-4 text-emerald-600" />
               <span>{order.customerName}</span>
             </div>
-            {order.salespersonName && (
-              <p className="text-xs text-slate-500">
-                کارشناس پیگیری:{' '}
-                <span className="font-medium text-slate-700 dark:text-slate-300">
-                  {order.salespersonName}
-                </span>
-              </p>
+            {order.shippingAddress && (
+              <p className="text-xs text-slate-500">{order.shippingAddress}</p>
             )}
           </div>
 
@@ -264,7 +248,7 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
               <FileText className="w-4 h-4 text-emerald-600" />
               <span>اقلام و مشخصات مقاطع فولادی</span>
             </h2>
-            <span className="text-xs text-slate-400">تمام مبالغ به تومان</span>
+            <span className="text-xs text-slate-400">واحد پول: {order.currencySymbol}</span>
           </div>
 
           <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
@@ -276,15 +260,15 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
                   <th className="p-3">کارخانه سازنده</th>
                   <th className="p-3 text-center">واحد</th>
                   <th className="p-3 text-center">مقدار</th>
-                  <th className="p-3 text-left">فی واحد (تومان)</th>
+                  <th className="p-3 text-left">فی واحد ({order.currencySymbol})</th>
                   <th className="p-3 text-center">مالیات</th>
-                  <th className="p-3 text-left">مبلغ کل (تومان)</th>
+                  <th className="p-3 text-left">مبلغ کل ({order.currencySymbol})</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                 {order.lines.map((line, idx) => (
                   <tr
-                    key={line.id}
+                    key={`${line.productName}-${idx}`}
                     className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
                   >
                     <td className="p-3 text-center text-slate-400 font-sans">{idx + 1}</td>
@@ -294,16 +278,16 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
                     <td className="p-3 font-sans text-slate-600 dark:text-slate-400">
                       {line.mill || '—'}
                     </td>
-                    <td className="p-3 text-center font-sans text-slate-500">{line.unit}</td>
+                    <td className="p-3 text-center font-sans text-slate-500">{line.uomName}</td>
                     <td className="p-3 text-center font-bold text-slate-900 dark:text-slate-100">
-                      {Number(line.quantity).toLocaleString('fa-IR')}
+                      {line.quantity}
                     </td>
                     <td className="p-3 text-left text-slate-700 dark:text-slate-300">
-                      {Number(line.unitPriceToman).toLocaleString('fa-IR')}
+                      {line.unitPrice}
                     </td>
-                    <td className="p-3 text-center text-slate-400">{Number(line.taxPercent)}٪</td>
+                    <td className="p-3 text-center text-slate-400">{line.taxPercent}٪</td>
                     <td className="p-3 text-left font-bold text-slate-900 dark:text-slate-100">
-                      {Number(line.totalPriceToman).toLocaleString('fa-IR')}
+                      {line.totalPrice}
                     </td>
                   </tr>
                 ))}
@@ -321,16 +305,19 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
             </div>
             <div>
               <span className="text-xs font-bold text-amber-700 dark:text-amber-300 block">
-                مجموع وزن و تناژ سفارش:
+                وزن ثبت‌شده سفارش:
               </span>
               <div className="text-lg font-black text-slate-900 dark:text-slate-100 font-mono mt-0.5">
-                {totalWeight.toLocaleString('fa-IR')}{' '}
-                <span className="text-xs font-sans font-normal text-slate-500">کیلوگرم</span>
-                <span className="mx-2 text-slate-300 dark:text-slate-700">|</span>
-                <span className="text-amber-700 dark:text-amber-400">
-                  {Number(totalTonnage).toLocaleString('fa-IR')}
-                </span>{' '}
-                <span className="text-xs font-sans font-normal text-slate-500">تن</span>
+                {order.totalWeightKg ? (
+                  <>
+                    {order.totalWeightKg}{' '}
+                    <span className="text-xs font-sans font-normal text-slate-500">کیلوگرم</span>
+                  </>
+                ) : (
+                  <span className="text-xs font-sans font-normal text-slate-500">
+                    پس از باسکول مشخص می‌شود
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -340,14 +327,14 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
             <div className="flex justify-between items-center text-slate-500">
               <span>جمع ارزش کالاها:</span>
               <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                {Number(order.subtotalToman).toLocaleString('fa-IR')} تومان
+                {order.subtotal} {order.currencySymbol}
               </span>
             </div>
 
             <div className="flex justify-between items-center text-slate-500">
-              <span>مالیات بر ارزش افزوده (۱۰٪):</span>
+              <span>مالیات بر ارزش افزوده:</span>
               <span className="font-mono text-slate-700 dark:text-slate-300">
-                {Number(order.taxToman).toLocaleString('fa-IR')} تومان
+                {order.taxAmount} {order.currencySymbol}
               </span>
             </div>
 
@@ -357,8 +344,8 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
                 <span>کرایه حمل باربری:</span>
               </span>
               <span className="font-mono font-bold text-sky-700 dark:text-sky-400">
-                {Number(order.freightToman ?? 0) > 0
-                  ? `${Number(order.freightToman).toLocaleString('fa-IR')} تومان`
+                {order.freightAmount !== '0' && order.freightAmount !== '0.00'
+                  ? `${order.freightAmount} ${order.currencySymbol}`
                   : 'توافقی / پس‌کرایه مقصد'}
               </span>
             </div>
@@ -368,8 +355,8 @@ export const PortalOrderView: React.FC<PortalOrderViewProps> = ({ orderIdentifie
             <div className="flex justify-between items-center text-base sm:text-lg font-black text-slate-900 dark:text-white pt-1">
               <span>مبلغ نهایی قابل پرداخت:</span>
               <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                {Number(order.grandTotalToman).toLocaleString('fa-IR')}{' '}
-                <span className="text-xs font-sans font-normal">تومان</span>
+                {order.grandTotal}{' '}
+                <span className="text-xs font-sans font-normal">{order.currencySymbol}</span>
               </span>
             </div>
           </div>

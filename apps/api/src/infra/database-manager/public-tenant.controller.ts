@@ -2,7 +2,7 @@ import { Controller, Get, Req, NotFoundException, HttpCode, HttpStatus } from '@
 import type { Request } from 'express';
 import { getEnv } from '../../config/env.config';
 import { DatabaseManagerService } from './database-manager.service';
-import { DomainMap } from '../config-store/domain-map';
+import { DomainMap } from '../config-store';
 import { Public } from '../../common/decorators/auth.decorators';
 
 @Public()

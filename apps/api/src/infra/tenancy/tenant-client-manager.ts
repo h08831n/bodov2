@@ -9,7 +9,7 @@ import {
 import { PrismaClient } from '@prisma/client';
 import { buildDatabaseUrl } from '@bodo/utils';
 import { getEnv } from '../../config/env.config';
-import { RedisService } from '../redis/redis.service';
+import { RedisService } from '../redis';
 import Redis from 'ioredis';
 import pg from 'pg';
 

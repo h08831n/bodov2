@@ -25,6 +25,42 @@ describe('Module Boundaries & Architecture Rules', () => {
     expect(output).toContain('Controllers must not manage database transactions directly');
   });
 
+  it('forbids CrmModule from importing internal files of SalesModule instead of its public index.ts', () => {
+    const invalidSnippet = [
+      "import { SalesModule } from '../sales/sales.module';",
+      'export const ref = SalesModule;',
+    ].join('\n');
+    let failed = false;
+    let output = '';
+
+    try {
+      execSync(`pnpm eslint --stdin --stdin-filename apps/api/src/modules/crm/crm.module.ts`, {
+        input: invalidSnippet,
+        cwd: path.resolve(__dirname, '../../../../../'),
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err: unknown) {
+      failed = true;
+      output = (err as { stdout?: string; stderr?: string }).stdout || '';
+    }
+
+    expect(failed).toBe(true);
+    expect(output).toContain('boundaries/entry-point');
+  });
+
+  it('verifies CrmModule and CrmService only reference ../sales public facade and sales/index.ts hides internals', () => {
+    const crmModuleSrc = fs.readFileSync(path.resolve(__dirname, '../crm/crm.module.ts'), 'utf8');
+    const crmServiceSrc = fs.readFileSync(path.resolve(__dirname, '../crm/crm.service.ts'), 'utf8');
+    const salesIndexSrc = fs.readFileSync(path.resolve(__dirname, '../sales/index.ts'), 'utf8');
+
+    expect(crmModuleSrc).toContain("from '../sales'");
+    expect(crmModuleSrc).not.toMatch(/from\s+['"]\.\.\/sales\//);
+    expect(crmServiceSrc).toContain("from '../sales'");
+    expect(crmServiceSrc).not.toMatch(/from\s+['"]\.\.\/sales\//);
+    expect(salesIndexSrc).not.toContain('sales.controller');
+  });
+
   it('guarantees all infra directories expose a public index.ts', () => {
     const infraDir = path.resolve(__dirname, '../../infra');
     const entries = fs.readdirSync(infraDir, { withFileTypes: true });

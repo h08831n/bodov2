@@ -17,7 +17,7 @@ import { UpdatePurchaseOrderDto } from './dto/update-purchase-order.dto';
 import { TransitionPurchaseStageDto } from './dto/transition-purchase-stage.dto';
 import { CreateAllocationDto, ReleaseAllocationDto } from './dto/allocation.dto';
 import { CreateSourcingInquiryDto, SourcingInquiryListQueryDto } from './dto/sourcing-inquiry.dto';
-import { CurrentUser } from '../../common/decorators/auth.decorators';
+import { CurrentUser, RequirePermission } from '../../common/decorators/auth.decorators';
 import { AccessTokenClaims } from '../../common/auth/token.service';
 
 @ApiTags('Purchases')
@@ -26,9 +26,8 @@ import { AccessTokenClaims } from '../../common/auth/token.service';
 export class PurchasesController {
   constructor(private readonly purchasesService: PurchasesService) {}
 
-  // ───────────── Purchase Orders & RFQs ─────────────
-
   @Post('orders')
+  @RequirePermission('purchase.create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'ثبت استعلام خرید (RFQ) یا سفارش خرید جدید آهن‌آلات' })
   @ApiResponse({ status: 201, description: 'سفارش خرید با موفقیت ایجاد شد' })
@@ -41,24 +40,28 @@ export class PurchasesController {
   }
 
   @Get('orders')
+  @RequirePermission('purchase.read')
   @ApiOperation({ summary: 'لیست سفارش‌های خرید و استعلام‌ها با فیلتر مرحله و تأمین‌کننده' })
   async findAll(@Query() query: PurchaseOrderListQueryDto) {
     return this.purchasesService.findAll(query);
   }
 
   @Get('orders/:id')
+  @RequirePermission('purchase.read')
   @ApiOperation({ summary: 'مشاهده جزییات سفارش خرید، اقلام و تخصیص‌های آن' })
   async findById(@Param('id', ParseUUIDPipe) id: string) {
     return this.purchasesService.findById(id);
   }
 
   @Patch('orders/:id')
+  @RequirePermission('purchase.update')
   @ApiOperation({ summary: 'ویرایش اقلام یا توضیحات سفارش خرید در مرحله استعلام' })
   async update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdatePurchaseOrderDto) {
     return this.purchasesService.update(id, body);
   }
 
   @Post('orders/:id/transition')
+  @RequirePermission('purchase.update')
   @ApiOperation({ summary: 'تغییر مرحله سفارش خرید (ارسال استعلام، تایید سفارش، تکمیل، لغو)' })
   async transitionStage(
     @Param('id', ParseUUIDPipe) id: string,
@@ -67,16 +70,16 @@ export class PurchasesController {
     return this.purchasesService.transitionStage(id, body);
   }
 
-  // ───────────── Allocations ─────────────
-
   @Post('allocations')
+  @RequirePermission('purchase.create')
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'تخصیص خط خرید به خط سفارش فروش با کنترل همروندی و تناژ' })
+  @ApiOperation({ summary: 'تخصیص خط خرید به خط سفارش فروش با کنترل همروندی و مقدار' })
   async allocate(@Body() body: CreateAllocationDto) {
     return this.purchasesService.allocate(body);
   }
 
   @Get('allocations')
+  @RequirePermission('purchase.read')
   @ApiOperation({ summary: 'مشاهده لیست تخصیص‌های خرید و فروش' })
   async findAllAllocations(
     @Query('saleOrderLineId') saleOrderLineId?: string,
@@ -86,6 +89,7 @@ export class PurchasesController {
   }
 
   @Post('allocations/:id/release')
+  @RequirePermission('purchase.update')
   @ApiOperation({ summary: 'آزادکردن و لغو تخصیص خط خرید و فروش' })
   async releaseAllocation(
     @Param('id', ParseUUIDPipe) id: string,
@@ -94,9 +98,8 @@ export class PurchasesController {
     return this.purchasesService.releaseAllocation(id, body.notes);
   }
 
-  // ───────────── Sourcing Inquiries ─────────────
-
   @Post('inquiries')
+  @RequirePermission('purchase.create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'ثبت پرونده استعلام خرید سراسری از بازار آهن‌آلات' })
   async createInquiry(@Body() body: CreateSourcingInquiryDto) {
@@ -104,12 +107,14 @@ export class PurchasesController {
   }
 
   @Get('inquiries')
+  @RequirePermission('purchase.read')
   @ApiOperation({ summary: 'مشاهده لیست پرونده‌های استعلام خرید' })
   async findAllInquiries(@Query() query: SourcingInquiryListQueryDto) {
     return this.purchasesService.findAllInquiries(query);
   }
 
   @Get('inquiries/:id')
+  @RequirePermission('purchase.read')
   @ApiOperation({ summary: 'مشاهده جزییات پرونده استعلام خرید و پیشنهادات مرتبط' })
   async findInquiryById(@Param('id', ParseUUIDPipe) id: string) {
     return this.purchasesService.findInquiryById(id);

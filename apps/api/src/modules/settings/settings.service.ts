@@ -1,6 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, SaleOrderLine } from '@prisma/client';
-import { TenantPrismaService } from '../../infra/tenancy';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import fs from 'node:fs';
+import { newId } from '@bodo/utils';
+import { TenantPrismaService, getCurrentDb } from '../../infra/tenancy';
+import { filestorePath } from '../../infra/filestore';
 import {
   CompanySettings,
   UpdateCompanySettingsInput,
@@ -8,70 +11,42 @@ import {
   OfficialInvoiceParty,
   OfficialInvoiceLine,
 } from '@bodo/contracts';
+import {
+  formatDecimalTrimmed,
+  formatMoney,
+  moneyToPersianWords,
+  resolveActiveCurrency,
+} from '../../common/money';
+import {
+  generateShareToken,
+  hashShareToken,
+  isPlausibleShareToken,
+} from '../../common/security/share-token.util';
 
-export function numberToPersianWords(num: number): string {
-  if (num === 0) return 'صفر تومان';
+const ALLOWED_LOGO_EXTS: Array<{ ext: string; mime: string }> = [
+  { ext: 'png', mime: 'image/png' },
+  { ext: 'jpg', mime: 'image/jpeg' },
+  { ext: 'webp', mime: 'image/webp' },
+];
 
-  const ones = ['', 'یک', 'دو', 'سه', 'چهار', 'پنج', 'شش', 'هفت', 'هشت', 'نه'];
-  const teens = [
-    'ده',
-    'یازده',
-    'دوازده',
-    'سیزده',
-    'چهارده',
-    'پانزده',
-    'شانزده',
-    'هفده',
-    'هجده',
-    'نوزده',
-  ];
-  const tens = ['', '', 'بیست', 'سی', 'چهل', 'پنجاه', 'شصت', 'هفتاد', 'هشتاد', 'نود'];
-  const hundreds = [
-    '',
-    'یکصد',
-    'دویست',
-    'سیصد',
-    'چهارصد',
-    'پانصد',
-    'ششصد',
-    'هفتصد',
-    'هشتصد',
-    'نهصد',
-  ];
-  const scales = ['', 'هزار', 'میلیون', 'میلیارد', 'تریلیون'];
-
-  function convertChunk(n: number): string {
-    const parts: string[] = [];
-    const h = Math.floor(n / 100);
-    const rem = n % 100;
-    if (h > 0) parts.push(hundreds[h]!);
-    if (rem >= 10 && rem < 20) {
-      parts.push(teens[rem - 10]!);
-    } else {
-      const t = Math.floor(rem / 10);
-      const o = rem % 10;
-      if (t > 0) parts.push(tens[t]!);
-      if (o > 0) parts.push(ones[o]!);
-    }
-    return parts.join(' و ');
+function detectImageType(buffer: Buffer): { ext: string; mime: string } | null {
+  if (buffer.length < 12) return null;
+  // PNG: 89 50 4E 47
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return { ext: 'png', mime: 'image/png' };
   }
-
-  let remaining = Math.abs(Math.floor(num));
-  const chunkWords: string[] = [];
-  let scaleIndex = 0;
-
-  while (remaining > 0) {
-    const chunk = remaining % 1000;
-    if (chunk > 0) {
-      const chunkWord = convertChunk(chunk);
-      const scale = scales[scaleIndex];
-      chunkWords.unshift(scale ? `${chunkWord} ${scale}` : chunkWord);
-    }
-    remaining = Math.floor(remaining / 1000);
-    scaleIndex++;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
   }
-
-  return (chunkWords.join(' و ') + ' تومان').trim();
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
 }
 
 @Injectable()
@@ -91,22 +66,10 @@ export class SettingsService {
       profile = await this.prisma.companyProfile.create({
         data: {
           id: 1,
-          name: 'شرکت بازرگانی آهن و مقاطع فولادی پیشتاز',
-          legalName: 'شرکت بازرگانی آهن و مقاطع فولادی پیشتاز پارس (سهامی خاص)',
-          economicCode: '۴۱۱۵۶۷۸۹۱۲۳۴',
-          nationalId: '۱۰۱۰۳۸۲۹۱۰۰',
-          registrationNo: '۵۸۴۹۲۰',
-          phone: '۰۲۱-۵۴۰۱۹۰۰۰',
-          address: 'تهران، بازار آهن شادآباد، مجتمع تجاری ۱۱۰، پلاک ۴۲',
-          postalCode: '۱۳۷۸۹۴۵۶۱۲',
-          bankName: 'بانک ملت - شعبه بازار آهن',
-          accountNumber: '۵۸۴۹-۲۰۱۱-۳۳۴۴',
-          iban: 'IR820120000000005849201133',
+          name: '',
           defaultTaxRate: new Prisma.Decimal(10),
           defaultQuoteValidityDays: 1,
-          termsAndConditions:
-            '۱. وزن نهایی بار پس از باسکول رسمی مبدأ یا مقصد محاسبه و تسویه بر مبنای قبض باسکول معتبر انجام می‌گیرد.\n۲. کرایه حمل طبق بارنامه رسمی باربری بوده و بر عهده خریدار می‌باشد مگر در موارد توافق‌شده.\n۳. تخلیه بار در مقصد بر عهده خریدار است.',
-          defaultCurrencyCode: 'IRR',
+          defaultCurrencyCode: 'IRT',
         },
       });
     }
@@ -115,6 +78,12 @@ export class SettingsService {
   }
 
   async updateSettings(data: UpdateCompanySettingsInput): Promise<CompanySettings> {
+    let currencyCode: string | undefined;
+    if (data.defaultCurrencyCode !== undefined) {
+      const currency = await resolveActiveCurrency(this.prisma, data.defaultCurrencyCode);
+      currencyCode = currency.code;
+    }
+
     const updateData: Prisma.CompanyProfileUpdateInput = {
       ...(data.name !== undefined && { name: data.name }),
       ...(data.legalName !== undefined && { legalName: data.legalName }),
@@ -138,19 +107,21 @@ export class SettingsService {
       ...(data.termsAndConditions !== undefined && {
         termsAndConditions: data.termsAndConditions,
       }),
-      ...(data.logoUrl !== undefined && { logoUrl: data.logoUrl }),
+      ...(currencyCode !== undefined && { defaultCurrencyCode: currencyCode }),
     };
 
     const updated = await this.prisma.companyProfile.upsert({
       where: { id: 1 },
       create: {
         id: 1,
-        name: data.name || 'شرکت بازرگانی آهن‌آلات',
+        name: data.name || '',
         legalName: data.legalName,
         nationalId: data.nationalId,
         economicCode: data.economicCode,
         registrationNo: data.registrationNo,
         phone: data.phone,
+        email: data.email,
+        website: data.website,
         address: data.address,
         postalCode: data.postalCode,
         bankName: data.bankName,
@@ -159,13 +130,84 @@ export class SettingsService {
         defaultTaxRate: new Prisma.Decimal(data.defaultTaxRate ?? 10),
         defaultQuoteValidityDays: data.defaultQuoteValidityDays ?? 1,
         termsAndConditions: data.termsAndConditions,
-        logoUrl: data.logoUrl,
-        defaultCurrencyCode: 'IRR',
+        defaultCurrencyCode: currencyCode ?? 'IRT',
       },
       update: updateData,
     });
 
     return this.formatProfile(updated);
+  }
+
+  async uploadCompanyLogo(
+    file: { buffer?: Buffer; mimetype?: string; originalname?: string } | undefined,
+  ): Promise<CompanySettings> {
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('فایل لوگو ارسال نشده است');
+    }
+
+    const detected = detectImageType(file.buffer);
+    if (!detected) {
+      throw new BadRequestException('تنها تصاویر با فرمت PNG، JPEG یا WEBP مجاز هستند');
+    }
+
+    const db = getCurrentDb();
+    const existing = await this.prisma.companyProfile.findUnique({
+      where: { id: 1 },
+      select: { logoFileId: true },
+    });
+
+    const logoFileId = newId();
+    const targetDir = filestorePath(db, 'company');
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const targetFile = filestorePath(db, 'company', `${logoFileId}.${detected.ext}`);
+    fs.writeFileSync(targetFile, file.buffer);
+
+    if (existing?.logoFileId) {
+      for (const candidate of ALLOWED_LOGO_EXTS) {
+        const oldPath = filestorePath(db, 'company', `${existing.logoFileId}.${candidate.ext}`);
+        if (fs.existsSync(oldPath)) {
+          fs.rmSync(oldPath, { force: true });
+        }
+      }
+    }
+
+    const updated = await this.prisma.companyProfile.upsert({
+      where: { id: 1 },
+      create: {
+        id: 1,
+        name: '',
+        logoFileId,
+        defaultCurrencyCode: 'IRT',
+      },
+      update: { logoFileId },
+    });
+
+    return this.formatProfile(updated);
+  }
+
+  async getCompanyLogoFile(): Promise<{ buffer: Buffer; mimeType: string }> {
+    const db = getCurrentDb();
+    const profile = await this.prisma.companyProfile.findUnique({
+      where: { id: 1 },
+      select: { logoFileId: true },
+    });
+
+    if (!profile?.logoFileId) {
+      throw new NotFoundException('لوگوی شرکت ثبت نشده است');
+    }
+
+    for (const candidate of ALLOWED_LOGO_EXTS) {
+      const candidatePath = filestorePath(db, 'company', `${profile.logoFileId}.${candidate.ext}`);
+      if (fs.existsSync(candidatePath)) {
+        return {
+          buffer: fs.readFileSync(candidatePath),
+          mimeType: candidate.mime,
+        };
+      }
+    }
+
+    throw new NotFoundException('فایل لوگوی شرکت یافت نشد');
   }
 
   async getOfficialInvoiceData(saleOrderId: string): Promise<OfficialInvoiceView> {
@@ -185,8 +227,11 @@ export class SettingsService {
       include: {
         lines: {
           orderBy: { createdAt: 'asc' },
+          include: { uom: { select: { name: true } } },
         },
         customer: true,
+        currency: true,
+        weighbridgeSlips: { where: { deletedAt: null }, select: { netWeightKg: true } },
       },
     });
 
@@ -194,18 +239,176 @@ export class SettingsService {
       throw new NotFoundException('سفارش مورد نظر جهت صدور فاکتور رسمی یافت نشد');
     }
 
+    return this.buildOfficialInvoiceView(order, { includeProductCodes: true });
+  }
+
+  async createInvoiceShareLink(saleOrderId: string, expiresInHours = 72, createdById?: string) {
+    const order = await this.prisma.saleOrder.findFirst({
+      where: { id: saleOrderId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!order) {
+      throw new NotFoundException('سفارش مورد نظر یافت نشد');
+    }
+
+    const { token, tokenHash } = generateShareToken();
+    const expiresAt = new Date(Date.now() + expiresInHours * 3600 * 1000);
+
+    const link = await this.prisma.invoiceShareLink.create({
+      data: {
+        id: newId(),
+        saleOrderId: order.id,
+        tokenHash,
+        expiresAt,
+        createdById: createdById ?? null,
+      },
+    });
+
+    return {
+      id: link.id,
+      token,
+      expiresAt: link.expiresAt.toISOString(),
+      createdAt: link.createdAt.toISOString(),
+    };
+  }
+
+  async listInvoiceShareLinks(saleOrderId: string) {
+    const links = await this.prisma.invoiceShareLink.findMany({
+      where: { saleOrderId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        expiresAt: true,
+        revokedAt: true,
+        createdAt: true,
+      },
+    });
+
+    return links.map((l) => ({
+      id: l.id,
+      expiresAt: l.expiresAt.toISOString(),
+      revokedAt: l.revokedAt ? l.revokedAt.toISOString() : null,
+      createdAt: l.createdAt.toISOString(),
+    }));
+  }
+
+  async revokeInvoiceShareLink(shareId: string) {
+    const link = await this.prisma.invoiceShareLink.findUnique({
+      where: { id: shareId },
+      select: { id: true, revokedAt: true },
+    });
+    if (!link) {
+      throw new NotFoundException('لینک اشتراک مورد نظر یافت نشد');
+    }
+
+    await this.prisma.invoiceShareLink.update({
+      where: { id: shareId },
+      data: { revokedAt: link.revokedAt ?? new Date() },
+    });
+
+    return { success: true };
+  }
+
+  /**
+   * Public customer endpoint: resolves shared invoice ONLY via SHA-256 hash of a >=32B random token.
+   * Returns uniform 404 for malformed, unknown, revoked, or expired tokens, or deleted orders.
+   */
+  async getSharedOfficialInvoice(rawToken: string): Promise<OfficialInvoiceView> {
+    if (!isPlausibleShareToken(rawToken)) {
+      throw new NotFoundException('فاکتور مورد نظر یافت نشد');
+    }
+
+    const tokenHash = hashShareToken(rawToken);
+    const now = new Date();
+
+    const shareLink = await this.prisma.invoiceShareLink.findFirst({
+      where: {
+        tokenHash,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        saleOrder: {
+          deletedAt: null,
+        },
+      },
+      include: {
+        saleOrder: {
+          include: {
+            lines: {
+              orderBy: { createdAt: 'asc' },
+              include: { uom: { select: { name: true } } },
+            },
+            customer: true,
+            currency: true,
+            weighbridgeSlips: { where: { deletedAt: null }, select: { netWeightKg: true } },
+          },
+        },
+      },
+    });
+
+    if (!shareLink) {
+      throw new NotFoundException('فاکتور مورد نظر یافت نشد');
+    }
+
+    return this.buildOfficialInvoiceView(shareLink.saleOrder, { includeProductCodes: false });
+  }
+
+  private async buildOfficialInvoiceView(
+    order: {
+      quotationNo: string;
+      orderNo: string | null;
+      customerName: string;
+      date: Date;
+      expiryDate: Date | null;
+      currencyCode: string;
+      subtotal: Prisma.Decimal;
+      taxAmount: Prisma.Decimal;
+      freightAmount: Prisma.Decimal;
+      grandTotal: Prisma.Decimal;
+      totalWeightKg: Prisma.Decimal | null;
+      shippingAddress: string | null;
+      notes: string | null;
+      customer?: {
+        nationalId: string | null;
+        economicCode: string | null;
+        phone: string | null;
+        address: string | null;
+        city: string | null;
+      } | null;
+      currency?: {
+        code: string;
+        name: string;
+        symbol: string;
+        decimals: number;
+      } | null;
+      lines: Array<{
+        productId: string | null;
+        productName: string;
+        mill: string;
+        quantity: Prisma.Decimal;
+        unitPrice: Prisma.Decimal;
+        taxPercent: Prisma.Decimal;
+        totalPrice: Prisma.Decimal;
+        uom?: { name: string } | null;
+      }>;
+      weighbridgeSlips?: Array<{ netWeightKg: Prisma.Decimal }>;
+    },
+    options: { includeProductCodes: boolean },
+  ): Promise<OfficialInvoiceView> {
     const companySettings = await this.getSettings();
+    const decimals = order.currency?.decimals ?? 0;
+    const currencyName = order.currency?.name ?? order.currencyCode;
+    const currencySymbol = order.currency?.symbol ?? order.currencyCode;
 
     const seller: OfficialInvoiceParty = {
       name: companySettings.name,
       legalName: companySettings.legalName || companySettings.name,
-      economicCode: companySettings.economicCode || '۴۱۱۵۶۷۸۹۱۲۳۴',
-      nationalId: companySettings.nationalId || '۱۰۱۰۳۸۲۹۱۰۰',
-      registrationNo: companySettings.registrationNo || '۵۸۴۹۲۰',
-      postalCode: companySettings.postalCode || '۱۳۷۸۹۴۵۶۱۲',
-      phone: companySettings.phone || '۰۲۱-۵۴۰۱۹۰۰۰',
-      address: companySettings.address || 'تهران، بازار آهن شادآباد',
-      bankName: companySettings.bankName || 'بانک ملت',
+      economicCode: companySettings.economicCode || '',
+      nationalId: companySettings.nationalId || '',
+      registrationNo: companySettings.registrationNo || '',
+      postalCode: companySettings.postalCode || '',
+      phone: companySettings.phone || '',
+      address: companySettings.address || '',
+      bankName: companySettings.bankName || '',
       accountNumber: companySettings.accountNumber || '',
       iban: companySettings.iban || '',
     };
@@ -214,64 +417,73 @@ export class SettingsService {
     const buyer: OfficialInvoiceParty = {
       name: order.customerName,
       legalName: order.customerName,
-      economicCode: customer?.nationalId || '—',
+      economicCode: customer?.economicCode || customer?.nationalId || '—',
       nationalId: customer?.nationalId || '—',
       registrationNo: '—',
       postalCode: '—',
       phone: customer?.phone || '—',
-      address: order.shippingAddress || customer?.city || 'تهران',
+      address: order.shippingAddress || customer?.address || customer?.city || '—',
     };
 
-    let totalQuantity = 0;
-    let totalWeightKg = Number(order.totalWeightKg ?? 0);
-    let subtotalToman = 0;
-    let taxToman = 0;
+    let totalQuantity = new Prisma.Decimal(0);
+    let subtotal = new Prisma.Decimal(0);
+    let taxAmount = new Prisma.Decimal(0);
 
-    const lines: OfficialInvoiceLine[] = order.lines.map((line: SaleOrderLine, idx: number) => {
-      const qty = Number(line.quantity);
-      const unitPrice = Number(line.unitPriceToman);
-      const lineSubtotal = qty * unitPrice;
-      const taxPercent = Number(line.taxPercent);
-      const lineTax = Math.round(lineSubtotal * (taxPercent / 100));
-      const lineTotal = lineSubtotal + lineTax;
+    const lines: OfficialInvoiceLine[] = order.lines.map((line, idx) => {
+      const lineSubtotal = line.quantity
+        .mul(line.unitPrice)
+        .toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+      const lineTax = lineSubtotal
+        .mul(line.taxPercent)
+        .div(100)
+        .toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+      const lineTotal = lineSubtotal.plus(lineTax);
 
-      totalQuantity += qty;
-      subtotalToman += lineSubtotal;
-      taxToman += lineTax;
-
-      if (!order.totalWeightKg) {
-        const u = line.unit?.trim().toLowerCase() ?? '';
-        if (u === 'تن' || u === 'ton' || u === 'tons') {
-          totalWeightKg += qty * 1000;
-        } else {
-          totalWeightKg += qty;
-        }
-      }
+      totalQuantity = totalQuantity.plus(line.quantity);
+      subtotal = subtotal.plus(lineSubtotal);
+      taxAmount = taxAmount.plus(lineTax);
 
       return {
         rowNo: idx + 1,
-        code: line.productId ? line.productId.slice(0, 8).toUpperCase() : `STL-${idx + 1}`,
+        ...(options.includeProductCodes && {
+          code: line.productId ? line.productId.slice(0, 8).toUpperCase() : `STL-${idx + 1}`,
+        }),
         description: line.productName,
         mill: line.mill,
-        unit: line.unit,
-        quantity: qty,
-        unitPriceToman: unitPrice,
-        subtotalToman: lineSubtotal,
-        discountToman: 0,
-        subtotalAfterDiscountToman: lineSubtotal,
-        taxPercent,
-        taxToman: lineTax,
-        totalPriceToman: lineTotal,
+        unit: line.uom?.name ?? '',
+        quantity: line.quantity.toString(),
+        unitPrice: formatMoney(line.unitPrice, decimals),
+        subtotal: formatMoney(lineSubtotal, decimals),
+        discount: formatMoney(0, decimals),
+        subtotalAfterDiscount: formatMoney(lineSubtotal, decimals),
+        taxPercent: line.taxPercent.toString(),
+        taxAmount: formatMoney(lineTax, decimals),
+        totalPrice: formatMoney(lineTotal, decimals),
       };
     });
 
-    const freightToman = Number(order.freightToman ?? 0);
-    const grandTotalToman = subtotalToman + taxToman + freightToman;
-    const grandTotalWords = numberToPersianWords(grandTotalToman);
+    const freightAmount = order.freightAmount ?? new Prisma.Decimal(0);
+    const grandTotal = subtotal.plus(taxAmount).plus(freightAmount);
+
+    let effectiveWeightKg: Prisma.Decimal | null = order.totalWeightKg;
+    if (order.weighbridgeSlips && order.weighbridgeSlips.length > 0) {
+      let wbSum = new Prisma.Decimal(0);
+      for (const slip of order.weighbridgeSlips) {
+        wbSum = wbSum.plus(slip.netWeightKg);
+      }
+      if (wbSum.gt(0)) {
+        effectiveWeightKg = wbSum;
+      }
+    }
+
+    const grandTotalWords = moneyToPersianWords(grandTotal, currencyName);
 
     return {
       invoiceNumber: order.orderNo || order.quotationNo,
       quotationNo: order.quotationNo,
+      currencyCode: order.currencyCode,
+      currencyName,
+      currencySymbol,
       date:
         order.date instanceof Date
           ? order.date.toISOString().slice(0, 10)
@@ -285,14 +497,17 @@ export class SettingsService {
       buyer,
       lines,
       totals: {
-        totalQuantity,
-        totalWeightKg,
-        subtotalToman,
-        discountToman: 0,
-        subtotalAfterDiscountToman: subtotalToman,
-        taxToman,
-        freightToman,
-        grandTotalToman,
+        currencyCode: order.currencyCode,
+        currencyName,
+        currencySymbol,
+        totalQuantity: totalQuantity.toString(),
+        totalWeightKg: formatDecimalTrimmed(effectiveWeightKg),
+        subtotal: formatMoney(subtotal, decimals),
+        discount: formatMoney(0, decimals),
+        subtotalAfterDiscount: formatMoney(subtotal, decimals),
+        taxAmount: formatMoney(taxAmount, decimals),
+        freightAmount: formatMoney(freightAmount, decimals),
+        grandTotal: formatMoney(grandTotal, decimals),
         grandTotalWords,
       },
       shippingAddress: order.shippingAddress,
@@ -320,7 +535,7 @@ export class SettingsService {
     defaultTaxRate: Prisma.Decimal;
     defaultQuoteValidityDays: number;
     termsAndConditions: string | null;
-    logoUrl: string | null;
+    logoFileId: string | null;
     updatedAt: Date;
   }): CompanySettings {
     return {
@@ -342,7 +557,7 @@ export class SettingsService {
       defaultTaxRate: Number(profile.defaultTaxRate),
       defaultQuoteValidityDays: profile.defaultQuoteValidityDays,
       termsAndConditions: profile.termsAndConditions,
-      logoUrl: profile.logoUrl,
+      logoFileId: profile.logoFileId,
       updatedAt: profile.updatedAt.toISOString(),
     };
   }

@@ -8,7 +8,7 @@ import {
   TokenClaimResolver,
   TenantResolver,
 } from './tenant-resolver';
-import { DomainMap } from '../config-store/domain-map';
+import { DomainMap } from '../config-store';
 import { DatabaseRequiredError } from './errors';
 import { runWithTenant } from './tenant-context';
 import { getEnv } from '../../config/env.config';

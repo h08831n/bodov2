@@ -1,7 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, ContactType } from '@prisma/client';
+import { newId } from '@bodo/utils';
 import { TenantPrismaService } from '../../infra/tenancy';
 import { CreateContactInput, UpdateContactInput, ContactListQuery } from '@bodo/contracts';
+import {
+  assertCurrencyPrecision,
+  formatMoney,
+  resolveActiveCurrency,
+  toDecimal,
+} from '../../common/money';
 
 @Injectable()
 export class ContactsService {
@@ -12,8 +19,13 @@ export class ContactsService {
   }
 
   async create(data: CreateContactInput) {
+    const currency = await resolveActiveCurrency(this.prisma, data.currencyCode);
+    const creditLimit = toDecimal(data.creditLimit ?? '0', 'سقف اعتبار');
+    assertCurrencyPrecision(creditLimit, currency.decimals, currency.code, 'سقف اعتبار');
+
     const contact = await this.prisma.contact.create({
       data: {
+        id: newId(),
         type: data.type ?? 'CUSTOMER',
         name: data.name,
         companyName: data.companyName ?? null,
@@ -24,9 +36,11 @@ export class ContactsService {
         email: data.email ?? null,
         city: data.city ?? null,
         address: data.address ?? null,
-        creditLimitToman: new Prisma.Decimal(data.creditLimitToman ?? 0),
-        balanceToman: new Prisma.Decimal(0),
+        currencyCode: currency.code,
+        creditLimit,
+        balance: new Prisma.Decimal(0),
       },
+      include: { currency: true },
     });
 
     return this.formatContact(contact);
@@ -55,6 +69,7 @@ export class ContactsService {
       where,
       orderBy: { createdAt: 'desc' },
       take: query.limit ?? 50,
+      include: { currency: true },
     });
 
     return items.map((item) => this.formatContact(item));
@@ -63,6 +78,7 @@ export class ContactsService {
   async findById(id: string) {
     const contact = await this.prisma.contact.findFirst({
       where: { id, deletedAt: null },
+      include: { currency: true },
     });
 
     if (!contact) {
@@ -73,27 +89,33 @@ export class ContactsService {
   }
 
   async update(id: string, data: UpdateContactInput) {
-    await this.findById(id);
+    const existing = await this.findById(id);
+    const targetCurrencyCode = data.currencyCode ?? existing.currencyCode;
+    const currency = await resolveActiveCurrency(this.prisma, targetCurrencyCode);
 
-    const updateData: Prisma.ContactUpdateInput = {
-      ...(data.name !== undefined && { name: data.name }),
-      ...(data.type !== undefined && { type: data.type }),
-      ...(data.companyName !== undefined && { companyName: data.companyName }),
-      ...(data.nationalId !== undefined && { nationalId: data.nationalId }),
-      ...(data.economicCode !== undefined && { economicCode: data.economicCode }),
-      ...(data.phone !== undefined && { phone: data.phone }),
-      ...(data.mobile !== undefined && { mobile: data.mobile }),
-      ...(data.email !== undefined && { email: data.email }),
-      ...(data.city !== undefined && { city: data.city }),
-      ...(data.address !== undefined && { address: data.address }),
-      ...(data.creditLimitToman !== undefined && {
-        creditLimitToman: new Prisma.Decimal(data.creditLimitToman),
-      }),
-    };
+    let creditLimitUpdate: Prisma.Decimal | undefined;
+    if (data.creditLimit !== undefined) {
+      creditLimitUpdate = toDecimal(data.creditLimit, 'سقف اعتبار');
+      assertCurrencyPrecision(creditLimitUpdate, currency.decimals, currency.code, 'سقف اعتبار');
+    }
 
     const updated = await this.prisma.contact.update({
       where: { id },
-      data: updateData,
+      data: {
+        ...(data.name !== undefined && { name: data.name }),
+        ...(data.type !== undefined && { type: data.type }),
+        ...(data.companyName !== undefined && { companyName: data.companyName }),
+        ...(data.nationalId !== undefined && { nationalId: data.nationalId }),
+        ...(data.economicCode !== undefined && { economicCode: data.economicCode }),
+        ...(data.phone !== undefined && { phone: data.phone }),
+        ...(data.mobile !== undefined && { mobile: data.mobile }),
+        ...(data.email !== undefined && { email: data.email }),
+        ...(data.city !== undefined && { city: data.city }),
+        ...(data.address !== undefined && { address: data.address }),
+        ...(data.currencyCode !== undefined && { currencyCode: currency.code }),
+        ...(creditLimitUpdate !== undefined && { creditLimit: creditLimitUpdate }),
+      },
+      include: { currency: true },
     });
 
     return this.formatContact(updated);
@@ -122,17 +144,32 @@ export class ContactsService {
     email: string | null;
     city: string | null;
     address: string | null;
-    balanceToman: Prisma.Decimal;
-    creditLimitToman: Prisma.Decimal;
+    currencyCode: string;
+    balance: Prisma.Decimal;
+    creditLimit: Prisma.Decimal;
     isActive: boolean;
     createdAt: Date;
     updatedAt: Date;
     deletedAt: Date | null;
+    currency?: { decimals: number } | null;
   }) {
+    const decimals = c.currency?.decimals ?? 0;
     return {
-      ...c,
-      balanceToman: c.balanceToman.toNumber(),
-      creditLimitToman: c.creditLimitToman.toNumber(),
+      id: c.id,
+      type: c.type,
+      name: c.name,
+      companyName: c.companyName,
+      nationalId: c.nationalId,
+      economicCode: c.economicCode,
+      phone: c.phone,
+      mobile: c.mobile,
+      email: c.email,
+      city: c.city,
+      address: c.address,
+      currencyCode: c.currencyCode,
+      balance: formatMoney(c.balance, decimals),
+      creditLimit: formatMoney(c.creditLimit, decimals),
+      isActive: c.isActive,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
       deletedAt: c.deletedAt ? c.deletedAt.toISOString() : null,

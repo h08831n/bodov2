@@ -1,6 +1,6 @@
 import { Module, Global } from '@nestjs/common';
-import { RedisModule } from '../redis/redis.module';
-import { ConfigStoreModule } from '../config-store/config-store.module';
+import { RedisModule } from '../redis';
+import { ConfigStoreModule } from '../config-store';
 import { TenantClientManager } from './tenant-client-manager';
 import { TenantPrismaService } from './tenant-prisma.service';
 import { TenantTransactionService } from './tenant-transaction.service';

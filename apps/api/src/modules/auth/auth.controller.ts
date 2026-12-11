@@ -15,7 +15,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import { AuthService } from './auth.service';
 import { Public, CurrentUser } from '../../common/decorators/auth.decorators';
 import { AccessTokenClaims } from '../../common/auth/token.service';
-import { getCurrentDb } from '../../infra/tenancy/tenant-context';
+import { getCurrentDb } from '../../infra/tenancy';
 import {
   LoginRequest,
   LoginResponse,

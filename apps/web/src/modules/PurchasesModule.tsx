@@ -22,6 +22,7 @@ import type {
   SourcingInquiry,
   Contact,
   SaleOrder,
+  Uom,
 } from '@bodo/contracts';
 
 export function PurchasesModule() {
@@ -31,6 +32,7 @@ export function PurchasesModule() {
   const [inquiries, setInquiries] = useState<SourcingInquiry[]>([]);
   const [vendors, setVendors] = useState<Contact[]>([]);
   const [saleOrders, setSaleOrders] = useState<SaleOrder[]>([]);
+  const [uoms, setUoms] = useState<Uom[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -52,8 +54,14 @@ export function PurchasesModule() {
   const [inquiryTitle, setInquiryTitle] = useState<string>('');
   const [inquiryNotes, setInquiryNotes] = useState<string>('');
   const [inquiryLines, setInquiryLines] = useState<
-    Array<{ productName: string; mill: string; quantity: number; targetPriceToman?: number }>
-  >([{ productName: '', mill: '', quantity: 1000 }]);
+    Array<{
+      productName: string;
+      mill: string;
+      uomId: string;
+      quantity: number;
+      targetPrice?: string;
+    }>
+  >([{ productName: '', mill: '', uomId: '', quantity: 1000 }]);
 
   // Form lines for new purchase order
   const [formVendorId, setFormVendorId] = useState<string>('');
@@ -64,18 +72,18 @@ export function PurchasesModule() {
     Array<{
       productName: string;
       mill: string;
-      unit: string;
+      uomId: string;
       quantity: number;
-      unitPriceToman: number;
+      unitPrice: string;
       taxPercent: number;
     }>
   >([
     {
       productName: '',
       mill: '',
-      unit: 'کیلوگرم',
+      uomId: '',
       quantity: 1000,
-      unitPriceToman: 0,
+      unitPrice: '0',
       taxPercent: 10,
     },
   ]);
@@ -83,23 +91,36 @@ export function PurchasesModule() {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [fetchedOrders, fetchedVendors, fetchedAllocations, fetchedInquiries, fetchedSales] =
-        await Promise.all([
-          api.purchases.list({
-            stage: selectedStage !== 'ALL' ? (selectedStage as PurchaseOrderStage) : undefined,
-            search: searchQuery.trim() || undefined,
-          }),
-          api.contacts.list({ type: 'SUPPLIER' }),
-          api.purchases.listAllocations(),
-          api.purchases.listInquiries(),
-          api.sales.list(),
-        ]);
+      const [
+        fetchedOrders,
+        fetchedVendors,
+        fetchedAllocations,
+        fetchedInquiries,
+        fetchedSales,
+        fetchedUoms,
+      ] = await Promise.all([
+        api.purchases.list({
+          stage: selectedStage !== 'ALL' ? (selectedStage as PurchaseOrderStage) : undefined,
+          search: searchQuery.trim() || undefined,
+        }),
+        api.contacts.list({ type: 'SUPPLIER' }),
+        api.purchases.listAllocations(),
+        api.purchases.listInquiries(),
+        api.sales.list(),
+        uoms.length === 0 ? api.products.listUoms() : Promise.resolve(uoms),
+      ]);
 
       setOrders(fetchedOrders);
       setVendors(fetchedVendors);
       setAllocations(fetchedAllocations);
       setInquiries(fetchedInquiries);
       setSaleOrders(fetchedSales);
+      if (uoms.length === 0 && fetchedUoms.length > 0) {
+        setUoms(fetchedUoms);
+        const defaultUomId = (fetchedUoms.find((u) => u.name === 'کیلوگرم') ?? fetchedUoms[0])!.id;
+        setFormLines((prev) => prev.map((l) => (l.uomId ? l : { ...l, uomId: defaultUomId })));
+        setInquiryLines((prev) => prev.map((l) => (l.uomId ? l : { ...l, uomId: defaultUomId })));
+      }
     } catch (err) {
       console.error('Error loading purchase data:', err);
     } finally {
@@ -123,13 +144,21 @@ export function PurchasesModule() {
       return;
     }
 
+    const defaultUomId = uoms[0]?.id || '';
     try {
       await api.purchases.create({
         vendorId: formVendorId,
         vendorName: formVendorName,
         deliveryDate: formDeliveryDate ? new Date(formDeliveryDate).toISOString() : undefined,
         notes: formNotes || undefined,
-        lines: validLines,
+        lines: validLines.map((l) => ({
+          productName: l.productName,
+          mill: l.mill,
+          uomId: l.uomId || defaultUomId,
+          quantity: String(l.quantity),
+          unitPrice: l.unitPrice || '0',
+          taxPercent: l.taxPercent,
+        })),
       });
       setIsFormOpen(false);
       resetForm();
@@ -149,9 +178,9 @@ export function PurchasesModule() {
       {
         productName: '',
         mill: '',
-        unit: 'کیلوگرم',
+        uomId: uoms[0]?.id || '',
         quantity: 1000,
-        unitPriceToman: 0,
+        unitPrice: '0',
         taxPercent: 10,
       },
     ]);
@@ -223,16 +252,23 @@ export function PurchasesModule() {
       return;
     }
 
+    const defaultUomId = uoms[0]?.id || '';
     try {
       await api.purchases.createInquiry({
         title: inquiryTitle,
         notes: inquiryNotes || undefined,
-        lines: validLines,
+        lines: validLines.map((l) => ({
+          productName: l.productName,
+          mill: l.mill,
+          uomId: l.uomId || defaultUomId,
+          quantity: String(l.quantity),
+          targetPrice: l.targetPrice,
+        })),
       });
       setIsInquiryModalOpen(false);
       setInquiryTitle('');
       setInquiryNotes('');
-      setInquiryLines([{ productName: '', mill: '', quantity: 1000 }]);
+      setInquiryLines([{ productName: '', mill: '', uomId: defaultUomId, quantity: 1000 }]);
       loadData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'خطا در ثبت استعلام بازار';
@@ -259,7 +295,7 @@ export function PurchasesModule() {
 
   // Helper calculation for new order
   const calculatedSubtotal = formLines.reduce(
-    (sum, l) => sum + Math.round(Number(l.quantity) * Number(l.unitPriceToman)),
+    (sum, l) => sum + Math.round(Number(l.quantity) * (Number(l.unitPrice) || 0)),
     0,
   );
   const calculatedTax = Math.round(calculatedSubtotal * 0.1);
@@ -490,7 +526,7 @@ export function PurchasesModule() {
                       <div className="flex items-center justify-between font-bold text-slate-900 dark:text-slate-100 pt-1 border-t border-dashed border-slate-200 dark:border-slate-800">
                         <span>مبلغ کل:</span>
                         <span className="text-rose-600 dark:text-rose-400 font-mono">
-                          {Number(po.grandTotalToman).toLocaleString('fa-IR')} تومان
+                          {po.grandTotal} {po.currencySymbol || po.currencyCode}
                         </span>
                       </div>
                     </div>
@@ -507,7 +543,7 @@ export function PurchasesModule() {
                     <th className="py-3 px-4 font-semibold">شماره سفارش</th>
                     <th className="py-3 px-4 font-semibold">تأمین‌کننده</th>
                     <th className="py-3 px-4 font-semibold">تاریخ</th>
-                    <th className="py-3 px-4 font-semibold">مبلغ کل (تومان)</th>
+                    <th className="py-3 px-4 font-semibold">مبلغ کل</th>
                     <th className="py-3 px-4 font-semibold">وضعیت</th>
                     <th className="py-3 px-4 font-semibold text-center">عملیات</th>
                   </tr>
@@ -532,7 +568,7 @@ export function PurchasesModule() {
                         {new Intl.DateTimeFormat('fa-IR').format(new Date(po.date))}
                       </td>
                       <td className="py-3 px-4 font-mono font-medium">
-                        {Number(po.grandTotalToman).toLocaleString('fa-IR')}
+                        {po.grandTotal} {po.currencySymbol || po.currencyCode}
                       </td>
                       <td className="py-3 px-4">{getStageBadge(po.stage)}</td>
                       <td className="py-3 px-4 text-center">
@@ -709,9 +745,8 @@ export function PurchasesModule() {
                           {l.productName} ({l.mill || 'هر کارخانه‌ای'})
                         </span>
                         <span className="font-mono">
-                          {Number(l.quantity).toLocaleString('fa-IR')} {l.unit}
-                          {l.targetPriceToman &&
-                            ` - هدف: ${Number(l.targetPriceToman).toLocaleString('fa-IR')} ت`}
+                          {l.quantity} {l.uomName || ''}
+                          {l.targetPrice && ` - هدف: ${l.targetPrice} ${inq.currencyCode}`}
                         </span>
                       </div>
                     ))}
@@ -898,9 +933,9 @@ export function PurchasesModule() {
                           {
                             productName: '',
                             mill: '',
-                            unit: 'کیلوگرم',
+                            uomId: uoms[0]?.id || '',
                             quantity: 1000,
-                            unitPriceToman: 0,
+                            unitPrice: '0',
                             taxPercent: 10,
                           },
                         ])
@@ -919,9 +954,9 @@ export function PurchasesModule() {
                       <tr>
                         <th className="py-2.5 px-3 font-semibold">شرح کالا</th>
                         <th className="py-2.5 px-3 font-semibold">کارخانه</th>
-                        <th className="py-2.5 px-3 font-semibold">مقدار (کیلوگرم)</th>
-                        <th className="py-2.5 px-3 font-semibold">قیمت واحد (تومان)</th>
-                        <th className="py-2.5 px-3 font-semibold">مبلغ کل (تومان)</th>
+                        <th className="py-2.5 px-3 font-semibold">مقدار</th>
+                        <th className="py-2.5 px-3 font-semibold">قیمت واحد</th>
+                        <th className="py-2.5 px-3 font-semibold">مبلغ کل</th>
                         {selectedOrder && (
                           <th className="py-2.5 px-3 font-semibold">تخصیص‌یافته</th>
                         )}
@@ -939,13 +974,11 @@ export function PurchasesModule() {
                                 {line.mill || '—'}
                               </td>
                               <td className="py-2.5 px-3 font-mono">
-                                {Number(line.quantity).toLocaleString('fa-IR')} {line.unit}
+                                {line.quantity} {line.uomName || ''}
                               </td>
-                              <td className="py-2.5 px-3 font-mono">
-                                {Number(line.unitPriceToman).toLocaleString('fa-IR')}
-                              </td>
+                              <td className="py-2.5 px-3 font-mono">{line.unitPrice}</td>
                               <td className="py-2.5 px-3 font-mono font-bold text-rose-600 dark:text-rose-400">
-                                {Number(line.totalPriceToman).toLocaleString('fa-IR')}
+                                {line.totalPrice}
                               </td>
                               <td className="py-2.5 px-3 font-mono text-emerald-600 dark:text-emerald-400">
                                 {Number(line.allocatedQuantity).toLocaleString('fa-IR')}
@@ -1003,13 +1036,14 @@ export function PurchasesModule() {
                               </td>
                               <td className="p-2">
                                 <input
-                                  type="number"
-                                  value={line.unitPriceToman}
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={line.unitPrice}
                                   onChange={(e) => {
                                     const next = [...formLines];
                                     const item = next[idx];
                                     if (item) {
-                                      item.unitPriceToman = Number(e.target.value);
+                                      item.unitPrice = e.target.value;
                                       setFormLines(next);
                                     }
                                   }}
@@ -1018,7 +1052,7 @@ export function PurchasesModule() {
                               </td>
                               <td className="p-2 font-mono font-semibold text-rose-600 dark:text-rose-400">
                                 {Math.round(
-                                  Number(line.quantity) * Number(line.unitPriceToman) * 1.1,
+                                  Number(line.quantity) * (Number(line.unitPrice) || 0) * 1.1,
                                 ).toLocaleString('fa-IR')}
                               </td>
                               <td className="p-2 text-center">
@@ -1046,27 +1080,24 @@ export function PurchasesModule() {
                       <span>جمع خالص:</span>
                       <span className="font-mono">
                         {selectedOrder
-                          ? Number(selectedOrder.subtotalToman).toLocaleString('fa-IR')
-                          : calculatedSubtotal.toLocaleString('fa-IR')}{' '}
-                        تومان
+                          ? `${selectedOrder.subtotal} ${selectedOrder.currencySymbol || selectedOrder.currencyCode}`
+                          : calculatedSubtotal.toLocaleString('fa-IR')}
                       </span>
                     </div>
                     <div className="flex justify-between text-slate-600 dark:text-slate-400">
                       <span>مالیات ارزش افزوده (۱۰٪):</span>
                       <span className="font-mono">
                         {selectedOrder
-                          ? Number(selectedOrder.taxToman).toLocaleString('fa-IR')
-                          : calculatedTax.toLocaleString('fa-IR')}{' '}
-                        تومان
+                          ? `${selectedOrder.taxAmount} ${selectedOrder.currencySymbol || selectedOrder.currencyCode}`
+                          : calculatedTax.toLocaleString('fa-IR')}
                       </span>
                     </div>
                     <div className="flex justify-between font-bold text-slate-900 dark:text-slate-100 border-t border-slate-200 dark:border-slate-700 pt-1.5">
                       <span>مبلغ کل سفارش:</span>
                       <span className="font-mono text-rose-600 dark:text-rose-400">
                         {selectedOrder
-                          ? Number(selectedOrder.grandTotalToman).toLocaleString('fa-IR')
-                          : calculatedGrandTotal.toLocaleString('fa-IR')}{' '}
-                        تومان
+                          ? `${selectedOrder.grandTotal} ${selectedOrder.currencySymbol || selectedOrder.currencyCode}`
+                          : calculatedGrandTotal.toLocaleString('fa-IR')}
                       </span>
                     </div>
                   </div>
@@ -1228,7 +1259,12 @@ export function PurchasesModule() {
                     onClick={() =>
                       setInquiryLines([
                         ...inquiryLines,
-                        { productName: '', mill: '', quantity: 1000 },
+                        {
+                          productName: '',
+                          mill: '',
+                          quantity: 1000,
+                          uomId: (uoms.find((u) => u.name === 'کیلوگرم') ?? uoms[0])?.id || '',
+                        },
                       ])
                     }
                     className="text-rose-600 font-medium hover:underline text-xs cursor-pointer"

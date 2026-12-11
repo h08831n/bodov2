@@ -41,7 +41,8 @@ export const ContactsModule: React.FC = () => {
     mobile: '',
     city: 'تهران',
     address: '',
-    creditLimitToman: 0,
+    creditLimit: '0',
+    currencyCode: 'IRT',
   });
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -91,7 +92,8 @@ export const ContactsModule: React.FC = () => {
       mobile: '',
       city: 'تهران',
       address: '',
-      creditLimitToman: 0,
+      creditLimit: '0',
+      currencyCode: 'IRT',
     });
     setIsModalOpen(true);
   };
@@ -108,7 +110,8 @@ export const ContactsModule: React.FC = () => {
       mobile: c.mobile || '',
       city: c.city || 'تهران',
       address: c.address || '',
-      creditLimitToman: Number(c.creditLimitToman) || 0,
+      creditLimit: c.creditLimit || '0',
+      currencyCode: c.currencyCode || 'IRT',
     });
     setIsModalOpen(true);
   };
@@ -133,7 +136,8 @@ export const ContactsModule: React.FC = () => {
           mobile: formData.mobile.trim() || undefined,
           city: formData.city.trim() || undefined,
           address: formData.address.trim() || undefined,
-          creditLimitToman: Number(formData.creditLimitToman) || 0,
+          currencyCode: formData.currencyCode,
+          creditLimit: formData.creditLimit || '0',
         });
         setContacts((prev) => prev.map((c) => (c.id === editingContactId ? updated : c)));
         if (selectedContact?.id === editingContactId) {
@@ -151,7 +155,8 @@ export const ContactsModule: React.FC = () => {
           mobile: formData.mobile.trim() || undefined,
           city: formData.city.trim() || undefined,
           address: formData.address.trim() || undefined,
-          creditLimitToman: Number(formData.creditLimitToman) || 0,
+          currencyCode: formData.currencyCode,
+          creditLimit: formData.creditLimit || '0',
         });
         setContacts((prev) => [created, ...prev]);
         setSelectedContact(created);
@@ -375,7 +380,7 @@ export const ContactsModule: React.FC = () => {
                 icon={<FileText className="w-4 h-4 text-blue-500" />}
               />
               <SmartButton
-                count={`${(Number(selectedContact.balanceToman) / 1000000).toLocaleString('fa-IR')} م`}
+                count={`${selectedContact.balance} ${selectedContact.currencyCode}`}
                 label="مانده حساب"
                 icon={<CreditCard className="w-4 h-4 text-emerald-500" />}
               />
@@ -416,7 +421,7 @@ export const ContactsModule: React.FC = () => {
             <div className="space-y-1 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl">
               <span className="text-slate-400 font-semibold block">سقف اعتبار تجاری:</span>
               <p className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                {Number(selectedContact.creditLimitToman).toLocaleString('fa-IR')} تومان
+                {selectedContact.creditLimit} {selectedContact.currencyCode}
               </p>
             </div>
           </div>
@@ -505,9 +510,7 @@ export const ContactsModule: React.FC = () => {
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span>شهر: {c.city || 'تهران'}</span>
                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {Number(c.balanceToman) !== 0
-                        ? `${(Number(c.balanceToman) / 1000000).toLocaleString('fa-IR')} م تومان`
-                        : 'تسویه'}
+                      {Number(c.balance) !== 0 ? `${c.balance} ${c.currencyCode}` : 'تسویه'}
                     </span>
                   </div>
                 </div>
@@ -552,7 +555,7 @@ export const ContactsModule: React.FC = () => {
                   <th className="p-3">شماره تماس</th>
                   <th className="p-3">شناسه / کد ملی</th>
                   <th className="p-3">شهر</th>
-                  <th className="p-3">مانده حساب (تومان)</th>
+                  <th className="p-3">مانده حساب</th>
                   <th className="p-3 text-center">عملیات</th>
                 </tr>
               </thead>
@@ -590,7 +593,7 @@ export const ContactsModule: React.FC = () => {
                     <td className="p-3 font-mono">{c.nationalId || '—'}</td>
                     <td className="p-3">{c.city || 'تهران'}</td>
                     <td className="p-3 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {Number(c.balanceToman).toLocaleString('fa-IR')}
+                      {c.balance} {c.currencyCode}
                     </td>
                     <td className="p-3 text-center">
                       <div className="flex items-center justify-center gap-2">
@@ -780,16 +783,17 @@ export const ContactsModule: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  سقف اعتبار معاملاتی (تومان)
+                  سقف اعتبار معاملاتی ({formData.currencyCode})
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="0"
-                  value={formData.creditLimitToman || ''}
+                  value={formData.creditLimit}
                   onChange={(e) =>
                     setFormData((prev) => ({
                       ...prev,
-                      creditLimitToman: parseFloat(e.target.value) || 0,
+                      creditLimit: e.target.value,
                     }))
                   }
                   className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 font-mono"

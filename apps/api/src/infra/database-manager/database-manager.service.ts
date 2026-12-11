@@ -12,15 +12,17 @@ import crypto from 'node:crypto';
 import { Client as PgClient } from 'pg';
 import { hash } from '@node-rs/argon2';
 import { getEnv } from '../../config/env.config';
-import { buildDatabaseUrl, isValidDatabaseName } from '@bodo/utils';
+import { buildDatabaseUrl, isValidDatabaseName, newId } from '@bodo/utils';
 import { DatabaseListItem, BackupListItem } from '@bodo/contracts';
-import { PgToolsService } from '../pg-tools/pg-tools.service';
-import { ZipService, BackupManifest } from '../backup/zip.service';
-import { DomainMap } from '../config-store/domain-map';
-import { MaintenanceService } from '../tenancy/maintenance.service';
-import { TenantClientManager } from '../tenancy/tenant-client-manager';
-import { MigrationRunnerService } from '../tenancy/migration-runner.service';
-import { DatabaseRegistryService } from '../tenancy/database-registry.service';
+import { PgToolsService } from '../pg-tools';
+import { ZipService, BackupManifest } from '../backup';
+import { DomainMap } from '../config-store';
+import {
+  MaintenanceService,
+  TenantClientManager,
+  MigrationRunnerService,
+  DatabaseRegistryService,
+} from '../tenancy';
 
 export interface ProgressCallback {
   (percent: number, step: string, message: string): Promise<void>;
@@ -1008,12 +1010,12 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
       // 2. Company Profile
       await client.query(`
         INSERT INTO company_profile (id, name, default_currency_code, updated_at)
-        VALUES (1, '', 'IRR', NOW())
+        VALUES (1, '', 'IRT', NOW())
         ON CONFLICT (id) DO NOTHING;
       `);
 
       // 3. System Administrator Group (مدیر سیستم)
-      const groupId = crypto.randomUUID();
+      const groupId = newId();
       await client.query(
         `
         INSERT INTO groups (id, name, description, is_system, updated_at)
@@ -1040,7 +1042,7 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
           VALUES ($1, $2, 'BOTH', $3, true, NOW())
           ON CONFLICT (name) DO NOTHING;
         `,
-          [crypto.randomUUID(), name, sortOrder],
+          [newId(), name, sortOrder],
         );
       }
 
@@ -1050,6 +1052,54 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
         VALUES ('neutralized', 'false'::jsonb, NOW())
         ON CONFLICT (key) DO NOTHING;
       `);
+
+      // 6. Baseline UoM Categories & UoMs
+      const uomSeed: Array<{
+        categoryName: string;
+        uoms: Array<{ name: string; uomType: string; factor: number; rounding: number }>;
+      }> = [
+        {
+          categoryName: 'وزن',
+          uoms: [
+            { name: 'کیلوگرم', uomType: 'REFERENCE', factor: 1, rounding: 0.001 },
+            { name: 'تن', uomType: 'BIGGER', factor: 1000, rounding: 0.001 },
+          ],
+        },
+        {
+          categoryName: 'تعداد',
+          uoms: [
+            { name: 'شاخه', uomType: 'REFERENCE', factor: 1, rounding: 1 },
+            { name: 'بندل', uomType: 'BIGGER', factor: 1, rounding: 1 },
+            { name: 'ورق', uomType: 'REFERENCE', factor: 1, rounding: 1 },
+          ],
+        },
+        {
+          categoryName: 'طول',
+          uoms: [{ name: 'متر', uomType: 'REFERENCE', factor: 1, rounding: 0.01 }],
+        },
+      ];
+      for (const cat of uomSeed) {
+        const catRes = await client.query<{ id: string }>(
+          `
+          INSERT INTO uom_categories (id, name, updated_at)
+          VALUES ($1, $2, NOW())
+          ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+          RETURNING id;
+        `,
+          [newId(), cat.categoryName],
+        );
+        const categoryId = catRes.rows[0]!.id;
+        for (const u of cat.uoms) {
+          await client.query(
+            `
+            INSERT INTO uoms (id, category_id, name, uom_type, factor, rounding, is_active, updated_at)
+            VALUES ($1, $2, $3, $4::"UomType", $5, $6, true, NOW())
+            ON CONFLICT (category_id, name) DO NOTHING;
+          `,
+            [newId(), categoryId, u.name, u.uomType, u.factor, u.rounding],
+          );
+        }
+      }
     } finally {
       await client.end().catch(() => {});
     }
@@ -1073,7 +1123,7 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
     await client.connect();
     try {
       const passwordHash = await hash(data.adminPassword);
-      const userId = crypto.randomUUID();
+      const userId = newId();
 
       // Find 'مدیر سیستم' Group
       const grpRes = await client.query<{ id: string }>(
@@ -1104,7 +1154,7 @@ export class DatabaseManagerService implements OnApplicationBootstrap {
         INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, source, occurred_at)
         VALUES ($1, $2, 'CREATE', 'user', $3, 'SYSTEM', NOW());
       `,
-        [crypto.randomUUID(), userId, userId],
+        [newId(), userId, userId],
       );
     } finally {
       await client.end().catch(() => {});

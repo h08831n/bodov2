@@ -39,6 +39,13 @@ import type {
   CompanySettings,
   UpdateCompanySettingsInput,
   OfficialInvoiceView,
+  CreateInvoiceShareLinkInput,
+  InvoiceShareLinkCreated,
+  InvoiceShareLinkSummary,
+  CreatePortalLinkInput,
+  PortalLinkCreated,
+  SalesCurrencyReportItem,
+  CrmPipelineMetrics,
   WeighbridgeSlip,
   CreateWeighbridgeSlipInput,
   UpdateWeighbridgeSlipInput,
@@ -216,21 +223,20 @@ export const api = {
       request<{ success: boolean }>(`/v1/products/${id}`, {
         method: 'DELETE',
       }),
-    getMetrics: (id: string) =>
-      request<{
-        onHandKg: number;
-        forecastedKg: number;
-        soldQtyKg: number;
-        purchasedQtyKg: number;
-      }>(`/v1/products/${id}/metrics`),
   },
 
   // Sales
   sales: {
-    list: (params?: { stage?: string; customerId?: string; search?: string }) => {
+    list: (params?: {
+      stage?: string;
+      customerId?: string;
+      currencyCode?: string;
+      search?: string;
+    }) => {
       const query = new URLSearchParams();
       if (params?.stage) query.append('stage', params.stage);
       if (params?.customerId) query.append('customerId', params.customerId);
+      if (params?.currencyCode) query.append('currencyCode', params.currencyCode);
       if (params?.search) query.append('search', params.search);
       const q = query.toString();
       return request<SaleOrder[]>(`/v1/sales/quotations${q ? `?${q}` : ''}`);
@@ -255,6 +261,19 @@ export const api = {
       request<SaleOrder>(`/v1/sales/quotations/${id}/confirm`, {
         method: 'POST',
       }),
+    createPortalLink: (id: string, data?: CreatePortalLinkInput) =>
+      request<PortalLinkCreated>(`/v1/sales/quotations/${id}/portal-link`, {
+        method: 'POST',
+        body: JSON.stringify(data ?? {}),
+      }),
+    revokePortalLink: (id: string) =>
+      request<{ success: boolean }>(`/v1/sales/quotations/${id}/portal-link`, {
+        method: 'DELETE',
+      }),
+    getCurrencyReport: (currencyCode?: string) => {
+      const q = currencyCode ? `?currencyCode=${encodeURIComponent(currencyCode)}` : '';
+      return request<SalesCurrencyReportItem[]>(`/v1/sales/reports/by-currency${q}`);
+    },
   },
 
   // Purchases & Allocations
@@ -349,14 +368,7 @@ export const api = {
       request<{ lead: CrmLead; quotation: SaleOrder }>(`/v1/crm/leads/${id}/create-quotation`, {
         method: 'POST',
       }),
-    getPipelineMetrics: () =>
-      request<{
-        totalRevenueToman: number;
-        totalWeightKg: number;
-        totalLeads: number;
-        countsByStage: Record<string, number>;
-        winRatePercent: number;
-      }>('/v1/crm/leads/pipeline-metrics'),
+    getPipelineMetrics: () => request<CrmPipelineMetrics>('/v1/crm/leads/pipeline-metrics'),
   },
 
   // Daily Pricing
@@ -391,7 +403,7 @@ export const api = {
 
   // Customer Portal (PAGE-PORT-01)
   portal: {
-    getOrder: (identifier: string) => request<PortalOrderView>(`/v1/portal/orders/${identifier}`),
+    getOrder: (token: string) => request<PortalOrderView>(`/v1/portal/orders/${token}`),
   },
 
   // Settings & Official Invoice (PAGE-SET-01)
@@ -402,8 +414,46 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(data),
       }),
+    uploadLogo: async (file: File) => {
+      const db = getActiveDb();
+      const token = getAuthToken();
+      const formData = new FormData();
+      formData.append('file', file);
+      const headers: Record<string, string> = { 'X-Database': db };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/v1/settings/company/logo`, {
+        method: 'POST',
+        headers,
+        body: formData,
+      });
+      if (!res.ok) throw new Error('خطا در بارگذاری لوگو');
+      return res.json() as Promise<CompanySettings>;
+    },
+    getLogoObjectUrl: async (): Promise<string | null> => {
+      const db = getActiveDb();
+      const token = getAuthToken();
+      const headers: Record<string, string> = { 'X-Database': db };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/v1/settings/company/logo`, { headers });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    },
     getOfficialInvoice: (orderId: string) =>
       request<OfficialInvoiceView>(`/v1/settings/official-invoice/${orderId}`),
+    createInvoiceShareLink: (orderId: string, data?: CreateInvoiceShareLinkInput) =>
+      request<InvoiceShareLinkCreated>(`/v1/settings/official-invoice/${orderId}/share`, {
+        method: 'POST',
+        body: JSON.stringify(data ?? {}),
+      }),
+    listInvoiceShareLinks: (orderId: string) =>
+      request<InvoiceShareLinkSummary[]>(`/v1/settings/official-invoice/${orderId}/shares`),
+    revokeInvoiceShareLink: (shareId: string) =>
+      request<{ success: boolean }>(`/v1/settings/official-invoice/shares/${shareId}`, {
+        method: 'DELETE',
+      }),
+    getSharedOfficialInvoice: (token: string) =>
+      request<OfficialInvoiceView>(`/v1/settings/official-invoice/shared/${token}`),
   },
 
   // Weighbridge (قبوض باسکول آهن‌آلات)

@@ -18,7 +18,7 @@ import { AuthRevocationService } from '../../common/auth/auth-revocation.service
 import { AuthRateLimitService } from '../../common/auth/auth-rate-limit.service';
 import { AuditWriter } from '../../common/audit/audit-writer';
 import { PermissionService } from '../../common/permissions/permission.service';
-import { TenantClientManager } from '../../infra/tenancy/tenant-client-manager';
+import { TenantClientManager } from '../../infra/tenancy';
 import {
   LoginRequest,
   LoginResponse,
@@ -686,7 +686,7 @@ export class AuthService {
       permissions,
       company: {
         name: companyProfile?.name || 'شرکت پیش‌فرض',
-        defaultCurrency: companyProfile?.defaultCurrencyCode || 'IRR',
+        defaultCurrency: companyProfile?.defaultCurrencyCode || 'IRT',
       },
       session: {
         id: session?.id || claims.sid,

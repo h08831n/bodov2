@@ -33,13 +33,16 @@ export const SettingsModule: React.FC = () => {
     iban: 'IR820120000000005849201133',
     defaultTaxRate: 10,
     defaultQuoteValidityDays: 1,
+    defaultCurrencyCode: 'IRT',
     termsAndConditions:
       '۱. وزن نهایی بار پس از باسکول رسمی مبدأ یا مقصد محاسبه و تسویه حساب مالی بر مبنای قبض باسکول معتبر انجام می‌گیرد.\n۲. کرایه حمل طبق بارنامه رسمی باربری بوده و بر عهده خریدار می‌باشد مگر در موارد توافق‌شده.\n۳. تخلیه بار در مقصد بر عهده خریدار است.',
-    logoUrl: '',
+    logoFileId: null as string | null,
   });
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
+    let currentBlobUrl: string | null = null;
     setIsLoading(true);
     api.settings
       .getCompany()
@@ -61,9 +64,21 @@ export const SettingsModule: React.FC = () => {
           iban: data.iban || '',
           defaultTaxRate: Number(data.defaultTaxRate) || 10,
           defaultQuoteValidityDays: Number(data.defaultQuoteValidityDays) || 1,
+          defaultCurrencyCode: data.defaultCurrencyCode || 'IRT',
           termsAndConditions: data.termsAndConditions || '',
-          logoUrl: data.logoUrl || '',
+          logoFileId: data.logoFileId ?? null,
         });
+        if (data.logoFileId) {
+          api.settings
+            .getLogoObjectUrl()
+            .then((url) => {
+              if (isMounted && url) {
+                currentBlobUrl = url;
+                setLogoPreviewUrl(url);
+              }
+            })
+            .catch(() => {});
+        }
       })
       .catch((err) => {
         if (!isMounted) return;
@@ -75,8 +90,23 @@ export const SettingsModule: React.FC = () => {
 
     return () => {
       isMounted = false;
+      if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
     };
   }, []);
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const updated = await api.settings.uploadLogo(file);
+      setCompanyInfo((prev) => ({ ...prev, logoFileId: updated.logoFileId ?? null }));
+      const url = await api.settings.getLogoObjectUrl();
+      if (url) setLogoPreviewUrl(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در بارگذاری لوگوی شرکت');
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,10 +126,10 @@ export const SettingsModule: React.FC = () => {
         bankName: companyInfo.bankName,
         accountNumber: companyInfo.accountNumber,
         iban: companyInfo.iban,
+        defaultCurrencyCode: companyInfo.defaultCurrencyCode,
         defaultTaxRate: Number(companyInfo.defaultTaxRate),
         defaultQuoteValidityDays: Number(companyInfo.defaultQuoteValidityDays),
         termsAndConditions: companyInfo.termsAndConditions,
-        logoUrl: companyInfo.logoUrl,
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 3500);
@@ -206,6 +236,26 @@ export const SettingsModule: React.FC = () => {
                 value={companyInfo.address}
                 onChange={(e) => setCompanyInfo({ ...companyInfo, address: e.target.value })}
               />
+              <div className="pt-2 space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                  لوگوی شرکت (ذخیره در filestore اختصاصی)
+                </label>
+                <div className="flex items-center gap-3">
+                  {logoPreviewUrl && (
+                    <img
+                      src={logoPreviewUrl}
+                      alt="لوگوی شرکت"
+                      className="w-12 h-12 rounded-lg object-contain border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleLogoUpload}
+                    className="text-xs text-slate-600 dark:text-slate-300"
+                  />
+                </div>
+              </div>
             </div>
           </Card>
 

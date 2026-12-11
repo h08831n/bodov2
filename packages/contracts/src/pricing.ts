@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CurrencyCodeSchema, DecimalStringSchema, PositiveMoneyInputSchema } from './money.js';
 import { ProductCategoryTypeSchema } from './products.js';
 
 export const DailyPriceSchema = z.object({
@@ -10,10 +11,13 @@ export const DailyPriceSchema = z.object({
   mill: z.string(),
   size: z.string(),
   standard: z.string(),
-  unit: z.string(),
-  priceToman: z.string().or(z.number()),
-  prevPriceToman: z.string().or(z.number()).nullable().optional(),
-  priceChangeToman: z.string().or(z.number()).nullable().optional(),
+  uomId: z.string().uuid(),
+  uomName: z.string().optional(),
+  currencyCode: z.string(),
+  currencySymbol: z.string().optional(),
+  price: DecimalStringSchema,
+  prevPrice: DecimalStringSchema.nullable().optional(),
+  priceChange: DecimalStringSchema.nullable().optional(),
   published: z.boolean().default(true),
   announcedAt: z.string(),
   notes: z.string().nullable().optional(),
@@ -29,8 +33,9 @@ export const CreateDailyPriceItemInputSchema = z.object({
   mill: z.string().default(''),
   size: z.string().default(''),
   standard: z.string().default(''),
-  unit: z.string().default('کیلوگرم'),
-  priceToman: z.number().positive('قیمت باید بزرگتر از صفر باشد'),
+  uomId: z.string().uuid('شناسه واحد اندازه‌گیری الزامی است'),
+  currencyCode: CurrencyCodeSchema.optional(),
+  price: PositiveMoneyInputSchema,
   published: z.boolean().default(true),
   notes: z.string().optional(),
 });
@@ -54,6 +59,7 @@ export type CopyYesterdayPricesInput = z.infer<typeof CopyYesterdayPricesInputSc
 export const DailyPriceListQuerySchema = z.object({
   date: z.string().optional(),
   category: ProductCategoryTypeSchema.optional(),
+  currencyCode: CurrencyCodeSchema.optional(),
   mill: z.string().optional(),
   search: z.string().optional(),
   limit: z.coerce.number().min(1).max(200).default(100).optional(),

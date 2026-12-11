@@ -50,28 +50,27 @@ enum LostAppliesTo {
 
 // Exactly one row (id = 1, enforced by DB CHECK). Initially empty, configured in settings.
 model CompanyProfile {
-  id                  Int      @id @default(1)
-  name                String   @default("")
-  legalName           String?  @map("legal_name")
-  nationalId          String?  @map("national_id")
-  registrationNo      String?  @map("registration_no")
-  economicCode        String?  @map("economic_code")
-  phone               String?
-  email               String?
-  website             String?
-  address             String?
-  postalCode                String?  @map("postal_code")
-  logoFileId                String?  @map("logo_file_id") @db.Uuid
-  logoUrl                   String?  @map("logo_url")
-  bankName                  String?  @map("bank_name")
-  accountNumber             String?  @map("account_number")
-  iban                      String?
-  defaultTaxRate            Decimal  @default(10) @map("default_tax_rate") @db.Decimal(5, 2)
-  defaultQuoteValidityDays  Int      @default(1) @map("default_quote_validity_days")
-  termsAndConditions        String?  @map("terms_and_conditions")
-  defaultCurrencyCode       String   @default("IRR") @map("default_currency_code")
-  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
-  updatedById         String?  @map("updated_by_id") @db.Uuid
+  id                       Int      @id @default(1)
+  name                     String   @default("")
+  legalName                String?  @map("legal_name")
+  nationalId               String?  @map("national_id")
+  registrationNo           String?  @map("registration_no")
+  economicCode             String?  @map("economic_code")
+  phone                    String?
+  email                    String?
+  website                  String?
+  address                  String?
+  postalCode               String?  @map("postal_code")
+  logoFileId               String?  @map("logo_file_id") @db.Uuid
+  bankName                 String?  @map("bank_name")
+  accountNumber            String?  @map("account_number")
+  iban                     String?
+  defaultTaxRate           Decimal  @default(10) @map("default_tax_rate") @db.Decimal(5, 2)
+  defaultQuoteValidityDays Int      @default(1) @map("default_quote_validity_days")
+  termsAndConditions       String?  @map("terms_and_conditions")
+  defaultCurrencyCode      String   @default("IRT") @map("default_currency_code")
+  updatedAt                DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedById              String?  @map("updated_by_id") @db.Uuid
 
   defaultCurrency Currency @relation(fields: [defaultCurrencyCode], references: [code])
 
@@ -87,7 +86,16 @@ model Currency {
   isActive  Boolean @default(true) @map("is_active")
   sortOrder Int     @default(0) @map("sort_order")
 
-  profiles CompanyProfile[]
+  profiles          CompanyProfile[]
+  contacts          Contact[]
+  productTemplates  ProductTemplate[]
+  products          Product[]
+  supplierInfos     SupplierInfo[]
+  saleOrders        SaleOrder[]
+  purchaseOrders    PurchaseOrder[]
+  sourcingInquiries SourcingInquiry[]
+  crmLeads          CrmLead[]
+  dailyPrices       DailyPrice[]
 
   @@map("currencies")
 }
@@ -371,24 +379,26 @@ enum SaleOrderStage {
 }
 
 model Contact {
-  id               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  type             ContactType @default(CUSTOMER)
-  name             String
-  companyName      String?     @map("company_name")
-  nationalId       String?     @map("national_id")
-  economicCode     String?     @map("economic_code")
-  phone            String?
-  mobile           String?
-  email            String?
-  city             String?
-  address          String?
-  balanceToman     Decimal     @default(0) @map("balance_toman") @db.Decimal(18, 0)
-  creditLimitToman Decimal     @default(0) @map("credit_limit_toman") @db.Decimal(18, 0)
-  isActive         Boolean     @default(true) @map("is_active")
-  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt        DateTime?   @map("deleted_at") @db.Timestamptz(3)
+  id           String      @id @db.Uuid
+  type         ContactType @default(CUSTOMER)
+  name         String
+  companyName  String?     @map("company_name")
+  nationalId   String?     @map("national_id")
+  economicCode String?     @map("economic_code")
+  phone        String?
+  mobile       String?
+  email        String?
+  city         String?
+  address      String?
+  currencyCode String      @default("IRT") @map("currency_code")
+  balance      Decimal     @default(0) @db.Decimal(20, 4)
+  creditLimit  Decimal     @default(0) @map("credit_limit") @db.Decimal(20, 4)
+  isActive     Boolean     @default(true) @map("is_active")
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime?   @map("deleted_at") @db.Timestamptz(3)
 
+  currency         Currency          @relation(fields: [currencyCode], references: [code])
   saleOrders       SaleOrder[]
   supplierInfos    SupplierInfo[]
   purchaseOrders   PurchaseOrder[]
@@ -402,7 +412,7 @@ model Contact {
 }
 
 model UomCategory {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id        String   @id @db.Uuid
   name      String   @unique
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -413,31 +423,37 @@ model UomCategory {
 }
 
 model Uom {
-  id          String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  categoryId  String      @map("category_id") @db.Uuid
-  name        String
-  uomType     UomType     @default(REFERENCE) @map("uom_type")
-  factor      Decimal     @default(1) @db.Decimal(12, 6)
-  rounding    Decimal     @default(0.001) @db.Decimal(12, 6)
-  isActive    Boolean     @default(true) @map("is_active")
-  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id         String   @id @db.Uuid
+  categoryId String   @map("category_id") @db.Uuid
+  name       String
+  uomType    UomType  @default(REFERENCE) @map("uom_type")
+  factor     Decimal  @default(1) @db.Decimal(12, 6)
+  rounding   Decimal  @default(0.001) @db.Decimal(12, 6)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  category               UomCategory       @relation(fields: [categoryId], references: [id])
-  templatesAsUom         ProductTemplate[] @relation("TemplateUom")
-  templatesAsPurchaseUom ProductTemplate[] @relation("TemplatePurchaseUom")
+  category               UomCategory           @relation(fields: [categoryId], references: [id])
+  templatesAsUom         ProductTemplate[]     @relation("TemplateUom")
+  templatesAsPurchaseUom ProductTemplate[]     @relation("TemplatePurchaseUom")
+  productsAsDefaultSales Product[]             @relation("ProductDefaultSalesUom")
+  productSalesUoms       ProductSalesUom[]
+  saleOrderLines         SaleOrderLine[]
+  purchaseOrderLines     PurchaseOrderLine[]
+  sourcingInquiryLines   SourcingInquiryLine[]
+  dailyPrices            DailyPrice[]
 
   @@unique([categoryId, name])
   @@map("uoms")
 }
 
 model ProductCategory {
-  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id        String   @id @db.Uuid
   name      String
-  parentId  String?   @map("parent_id") @db.Uuid
-  fullPath  String    @default("") @map("full_path")
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  parentId  String?  @map("parent_id") @db.Uuid
+  fullPath  String   @default("") @map("full_path")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   parent    ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
   children  ProductCategory[] @relation("CategoryHierarchy")
@@ -447,7 +463,7 @@ model ProductCategory {
 }
 
 model ProductAttribute {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id          String   @id @db.Uuid
   name        String   @unique
   displayType String   @default("radio") @map("display_type")
   sequence    Int      @default(0)
@@ -460,7 +476,7 @@ model ProductAttribute {
 }
 
 model ProductAttributeValue {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id          String   @id @db.Uuid
   attributeId String   @map("attribute_id") @db.Uuid
   name        String
   sequence    Int      @default(0)
@@ -475,15 +491,16 @@ model ProductAttributeValue {
 }
 
 model ProductTemplate {
-  id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                  String          @id @db.Uuid
   name                String
   type                ProductType     @default(STORABLE)
   invoicingPolicy     InvoicingPolicy @default(ORDERED) @map("invoicing_policy")
   categoryId          String?         @map("category_id") @db.Uuid
   defaultCode         String?         @map("default_code")
   barcode             String?
-  salesPriceToman     Decimal         @default(0) @map("sales_price_toman") @db.Decimal(18, 0)
-  costPriceToman      Decimal         @default(0) @map("cost_price_toman") @db.Decimal(18, 0)
+  currencyCode        String          @default("IRT") @map("currency_code")
+  salesPrice          Decimal         @default(0) @map("sales_price") @db.Decimal(20, 4)
+  costPrice           Decimal         @default(0) @map("cost_price") @db.Decimal(20, 4)
   uomId               String?         @map("uom_id") @db.Uuid
   purchaseUomId       String?         @map("purchase_uom_id") @db.Uuid
   canBeSold           Boolean         @default(true) @map("can_be_sold")
@@ -497,6 +514,7 @@ model ProductTemplate {
   updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt           DateTime?       @map("deleted_at") @db.Timestamptz(3)
 
+  currency      Currency         @relation(fields: [currencyCode], references: [code])
   category      ProductCategory? @relation(fields: [categoryId], references: [id])
   uom           Uom?             @relation("TemplateUom", fields: [uomId], references: [id])
   purchaseUom   Uom?             @relation("TemplatePurchaseUom", fields: [purchaseUomId], references: [id])
@@ -509,29 +527,28 @@ model ProductTemplate {
 }
 
 model Product {
-  id              String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  templateId      String?             @map("template_id") @db.Uuid
-  code            String              @unique
-  name            String
-  category        ProductCategoryType @default(REBAR)
-  mill            String              @default("") // کارخانه سازنده
-  standard        String              @default("") // استاندارد (A3, St37, IPE)
-  size            String              @default("") // سایز یا ضخامت
-  defaultUnit     String              @default("کیلوگرم") @map("default_unit")
-  allowedUnits    Json                @default("[\"کیلوگرم\", \"شاخه\", \"بندل\"]") @map("allowed_units")
-  pricePerKgToman Decimal             @default(0) @map("price_per_kg_toman") @db.Decimal(18, 0)
-  priceExtraToman Decimal             @default(0) @map("price_extra_toman") @db.Decimal(18, 0)
-  stockKg         Decimal             @default(0) @map("stock_kg") @db.Decimal(18, 3)
-  forecastedKg    Decimal             @default(0) @map("forecasted_kg") @db.Decimal(18, 3)
-  soldQtyKg       Decimal             @default(0) @map("sold_qty_kg") @db.Decimal(18, 3)
-  purchasedQtyKg  Decimal             @default(0) @map("purchased_qty_kg") @db.Decimal(18, 3)
-  barcode         String?
-  isActive        Boolean             @default(true) @map("is_active")
-  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime?           @map("deleted_at") @db.Timestamptz(3)
+  id                String              @id @db.Uuid
+  templateId        String?             @map("template_id") @db.Uuid
+  code              String              @unique
+  name              String
+  category          ProductCategoryType @default(REBAR)
+  mill              String              @default("") // کارخانه سازنده
+  standard          String              @default("") // استاندارد (A3, St37, IPE)
+  size              String              @default("") // سایز یا ضخامت
+  defaultSalesUomId String              @map("default_sales_uom_id") @db.Uuid
+  currencyCode      String              @default("IRT") @map("currency_code")
+  salesPrice        Decimal             @default(0) @map("sales_price") @db.Decimal(20, 4)
+  priceExtra        Decimal             @default(0) @map("price_extra") @db.Decimal(20, 4)
+  barcode           String?
+  isActive          Boolean             @default(true) @map("is_active")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime?           @map("deleted_at") @db.Timestamptz(3)
 
   template             ProductTemplate?               @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  defaultSalesUom      Uom                            @relation("ProductDefaultSalesUom", fields: [defaultSalesUomId], references: [id])
+  currency             Currency                       @relation(fields: [currencyCode], references: [code])
+  salesUoms            ProductSalesUom[]
   attributeValues      ProductVariantAttributeValue[]
   supplierInfos        SupplierInfo[]
   orderLines           SaleOrderLine[]
@@ -542,6 +559,17 @@ model Product {
   @@index([category, isActive])
   @@index([mill])
   @@map("products")
+}
+
+model ProductSalesUom {
+  productId String @map("product_id") @db.Uuid
+  uomId     String @map("uom_id") @db.Uuid
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  uom     Uom     @relation(fields: [uomId], references: [id], onDelete: Restrict)
+
+  @@id([productId, uomId])
+  @@map("product_sales_uoms")
 }
 
 model ProductVariantAttributeValue {
@@ -556,7 +584,7 @@ model ProductVariantAttributeValue {
 }
 
 model SupplierInfo {
-  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                String   @id @db.Uuid
   templateId        String?  @map("template_id") @db.Uuid
   variantId         String?  @map("variant_id") @db.Uuid
   vendorId          String   @map("vendor_id") @db.Uuid
@@ -564,8 +592,8 @@ model SupplierInfo {
   vendorProductCode String?  @map("vendor_product_code")
   vendorProductName String?  @map("vendor_product_name")
   minQuantity       Decimal  @default(1) @map("min_quantity") @db.Decimal(18, 3)
-  priceToman        Decimal  @default(0) @map("price_toman") @db.Decimal(18, 0)
-  currency          String   @default("TOMAN")
+  currencyCode      String   @default("IRT") @map("currency_code")
+  price             Decimal  @default(0) @db.Decimal(20, 4)
   leadTimeDays      Int      @default(1) @map("lead_time_days")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -573,68 +601,91 @@ model SupplierInfo {
   template ProductTemplate? @relation(fields: [templateId], references: [id], onDelete: Cascade)
   variant  Product?         @relation(fields: [variantId], references: [id], onDelete: Cascade)
   vendor   Contact          @relation(fields: [vendorId], references: [id])
+  currency Currency         @relation(fields: [currencyCode], references: [code])
 
   @@index([vendorId])
   @@map("product_supplier_info")
 }
 
 model SaleOrder {
-  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  quotationNo     String         @unique @map("quotation_no")
-  orderNo         String?        @unique @map("order_no")
-  customerId      String         @map("customer_id") @db.Uuid
-  customerName    String         @map("customer_name")
-  stage           SaleOrderStage @default(DRAFT)
-  date            DateTime       @default(now()) @db.Timestamptz(3)
-  expiryDate      DateTime?      @map("expiry_date") @db.Timestamptz(3)
-  salespersonId   String?        @map("salesperson_id") @db.Uuid
-  salespersonName String?        @map("salesperson_name")
-  subtotalToman   Decimal        @default(0) @map("subtotal_toman") @db.Decimal(18, 0)
-  taxToman        Decimal        @default(0) @map("tax_toman") @db.Decimal(18, 0)
-  freightToman    Decimal        @default(0) @map("freight_toman") @db.Decimal(18, 0)
-  grandTotalToman Decimal        @default(0) @map("grand_total_toman") @db.Decimal(18, 0)
-  totalWeightKg   Decimal        @default(0) @map("total_weight_kg") @db.Decimal(18, 3)
-  shippingAddress String?        @map("shipping_address")
-  portalToken     String?        @unique @default(dbgenerated("gen_random_uuid()")) @map("portal_token")
-  lostReasonId    String?        @map("lost_reason_id") @db.Uuid
-  lostNotes       String?        @map("lost_notes")
-  notes           String?
-  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime?      @map("deleted_at") @db.Timestamptz(3)
+  id                   String         @id @db.Uuid
+  quotationNo          String         @unique @map("quotation_no")
+  orderNo              String?        @unique @map("order_no")
+  customerId           String         @map("customer_id") @db.Uuid
+  customerName         String         @map("customer_name")
+  stage                SaleOrderStage @default(DRAFT)
+  date                 DateTime       @default(now()) @db.Timestamptz(3)
+  expiryDate           DateTime?      @map("expiry_date") @db.Timestamptz(3)
+  salespersonId        String?        @map("salesperson_id") @db.Uuid
+  salespersonName      String?        @map("salesperson_name")
+  currencyCode         String         @default("IRT") @map("currency_code")
+  subtotal             Decimal        @default(0) @db.Decimal(20, 4)
+  taxAmount            Decimal        @default(0) @map("tax_amount") @db.Decimal(20, 4)
+  freightAmount        Decimal        @default(0) @map("freight_amount") @db.Decimal(20, 4)
+  grandTotal           Decimal        @default(0) @map("grand_total") @db.Decimal(20, 4)
+  totalWeightKg        Decimal?       @map("total_weight_kg") @db.Decimal(18, 3)
+  shippingAddress      String?        @map("shipping_address")
+  portalTokenHash      String?        @unique @map("portal_token_hash")
+  portalTokenExpiresAt DateTime?      @map("portal_token_expires_at") @db.Timestamptz(3)
+  portalTokenRevokedAt DateTime?      @map("portal_token_revoked_at") @db.Timestamptz(3)
+  lostReasonId         String?        @map("lost_reason_id") @db.Uuid
+  lostNotes            String?        @map("lost_notes")
+  notes                String?
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt            DateTime?      @map("deleted_at") @db.Timestamptz(3)
 
-  customer         Contact           @relation(fields: [customerId], references: [id])
-  lines            SaleOrderLine[]
-  crmLeads         CrmLead[]
-  weighbridgeSlips WeighbridgeSlip[]
+  customer          Contact            @relation(fields: [customerId], references: [id])
+  currency          Currency           @relation(fields: [currencyCode], references: [code])
+  lines             SaleOrderLine[]
+  invoiceShareLinks InvoiceShareLink[]
+  crmLeads          CrmLead[]
+  weighbridgeSlips  WeighbridgeSlip[]
 
   @@index([stage, date(sort: Desc)])
   @@index([customerId])
-  @@index([portalToken])
+  @@index([currencyCode])
   @@map("sale_orders")
 }
 
 model SaleOrderLine {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  orderId         String    @map("order_id") @db.Uuid
-  productId       String?   @map("product_id") @db.Uuid
-  productName     String    @map("product_name")
-  mill            String    @default("")
-  unit            String    @default("کیلوگرم")
-  quantity        Decimal   @default(0) @db.Decimal(18, 3)
-  unitPriceToman    Decimal                  @default(0) @map("unit_price_toman") @db.Decimal(18, 0)
-  taxPercent        Decimal                  @default(10) @map("tax_percent") @db.Decimal(5, 2)
-  totalPriceToman   Decimal                  @default(0) @map("total_price_toman") @db.Decimal(18, 0)
-  allocatedQuantity Decimal                  @default(0) @map("allocated_quantity") @db.Decimal(18, 3)
-  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String   @id @db.Uuid
+  orderId           String   @map("order_id") @db.Uuid
+  productId         String?  @map("product_id") @db.Uuid
+  productName       String   @map("product_name")
+  mill              String   @default("")
+  uomId             String   @map("uom_id") @db.Uuid
+  quantity          Decimal  @default(0) @db.Decimal(18, 3)
+  unitPrice         Decimal  @default(0) @map("unit_price") @db.Decimal(20, 4)
+  taxPercent        Decimal  @default(10) @map("tax_percent") @db.Decimal(5, 2)
+  totalPrice        Decimal  @default(0) @map("total_price") @db.Decimal(20, 4)
+  weightKg          Decimal? @map("weight_kg") @db.Decimal(18, 3)
+  allocatedQuantity Decimal  @default(0) @map("allocated_quantity") @db.Decimal(18, 3)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   order       SaleOrder                @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product     Product?                 @relation(fields: [productId], references: [id])
+  uom         Uom                      @relation(fields: [uomId], references: [id])
   allocations PurchaseSaleAllocation[]
 
   @@index([orderId])
   @@map("sale_order_lines")
+}
+
+model InvoiceShareLink {
+  id          String    @id @db.Uuid
+  saleOrderId String    @map("sale_order_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdById String?   @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  saleOrder SaleOrder @relation(fields: [saleOrderId], references: [id], onDelete: Cascade)
+
+  @@index([saleOrderId])
+  @@map("invoice_share_links")
 }
 
 // ───────────── Sourcing, Purchases & Allocation (Odoo 17 Inspired) ─────────────
@@ -654,45 +705,50 @@ enum AllocationStatus {
 }
 
 model PurchaseOrder {
-  id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  orderNo         String             @unique @map("order_no") // PO-1403-XXXX or RFQ-1403-XXXX
-  vendorId        String             @map("vendor_id") @db.Uuid
-  vendorName      String             @map("vendor_name")
-  stage           PurchaseOrderStage @default(RFQ)
-  date            DateTime           @default(now()) @db.Timestamptz(3)
-  deliveryDate    DateTime?          @map("delivery_date") @db.Timestamptz(3)
-  buyerId         String?            @map("buyer_id") @db.Uuid
-  buyerName       String?            @map("buyer_name")
-  subtotalToman   Decimal            @default(0) @map("subtotal_toman") @db.Decimal(18, 0)
-  taxToman        Decimal            @default(0) @map("tax_toman") @db.Decimal(18, 0)
-  grandTotalToman Decimal            @default(0) @map("grand_total_toman") @db.Decimal(18, 0)
-  inquiryId       String?            @map("inquiry_id") @db.Uuid
-  notes           String?
-  version         Int                @default(1)
-  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime?          @map("deleted_at") @db.Timestamptz(3)
+  id            String             @id @db.Uuid
+  orderNo       String             @unique @map("order_no") // PO-1403-XXXX or RFQ-1403-XXXX
+  vendorId      String             @map("vendor_id") @db.Uuid
+  vendorName    String             @map("vendor_name")
+  stage         PurchaseOrderStage @default(RFQ)
+  date          DateTime           @default(now()) @db.Timestamptz(3)
+  deliveryDate  DateTime?          @map("delivery_date") @db.Timestamptz(3)
+  buyerId       String?            @map("buyer_id") @db.Uuid
+  buyerName     String?            @map("buyer_name")
+  currencyCode  String             @default("IRT") @map("currency_code")
+  subtotal      Decimal            @default(0) @db.Decimal(20, 4)
+  taxAmount     Decimal            @default(0) @map("tax_amount") @db.Decimal(20, 4)
+  grandTotal    Decimal            @default(0) @map("grand_total") @db.Decimal(20, 4)
+  totalWeightKg Decimal?           @map("total_weight_kg") @db.Decimal(18, 3)
+  inquiryId     String?            @map("inquiry_id") @db.Uuid
+  notes         String?
+  version       Int                @default(1)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime?          @map("deleted_at") @db.Timestamptz(3)
 
-  vendor  Contact             @relation(fields: [vendorId], references: [id])
-  inquiry SourcingInquiry?    @relation(fields: [inquiryId], references: [id], onDelete: SetNull)
-  lines   PurchaseOrderLine[]
+  vendor   Contact             @relation(fields: [vendorId], references: [id])
+  currency Currency            @relation(fields: [currencyCode], references: [code])
+  inquiry  SourcingInquiry?    @relation(fields: [inquiryId], references: [id], onDelete: SetNull)
+  lines    PurchaseOrderLine[]
 
   @@index([stage, date(sort: Desc)])
   @@index([vendorId])
+  @@index([currencyCode])
   @@map("purchase_orders")
 }
 
 model PurchaseOrderLine {
-  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                String   @id @db.Uuid
   orderId           String   @map("order_id") @db.Uuid
   productId         String?  @map("product_id") @db.Uuid
   productName       String   @map("product_name")
   mill              String   @default("")
-  unit              String   @default("کیلوگرم")
+  uomId             String   @map("uom_id") @db.Uuid
   quantity          Decimal  @default(0) @db.Decimal(18, 3)
-  unitPriceToman    Decimal  @default(0) @map("unit_price_toman") @db.Decimal(18, 0)
+  unitPrice         Decimal  @default(0) @map("unit_price") @db.Decimal(20, 4)
   taxPercent        Decimal  @default(10) @map("tax_percent") @db.Decimal(5, 2)
-  totalPriceToman   Decimal  @default(0) @map("total_price_toman") @db.Decimal(18, 0)
+  totalPrice        Decimal  @default(0) @map("total_price") @db.Decimal(20, 4)
+  weightKg          Decimal? @map("weight_kg") @db.Decimal(18, 3)
   allocatedQuantity Decimal  @default(0) @map("allocated_quantity") @db.Decimal(18, 3)
   receivedQuantity  Decimal  @default(0) @map("received_quantity") @db.Decimal(18, 3)
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -700,6 +756,7 @@ model PurchaseOrderLine {
 
   order       PurchaseOrder            @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product     Product?                 @relation(fields: [productId], references: [id])
+  uom         Uom                      @relation(fields: [uomId], references: [id])
   allocations PurchaseSaleAllocation[]
 
   @@index([orderId])
@@ -707,7 +764,7 @@ model PurchaseOrderLine {
 }
 
 model PurchaseSaleAllocation {
-  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                  String           @id @db.Uuid
   saleOrderLineId     String           @map("sale_order_line_id") @db.Uuid
   purchaseOrderLineId String           @map("purchase_order_line_id") @db.Uuid
   allocatedQuantity   Decimal          @map("allocated_quantity") @db.Decimal(18, 3)
@@ -726,37 +783,40 @@ model PurchaseSaleAllocation {
 }
 
 model SourcingInquiry {
-  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  inquiryNo   String    @unique @map("inquiry_no") // INQ-1403-XXXX
-  title       String
-  stage       String    @default("OPEN") // OPEN, OFFERS_RECEIVED, CLOSED, CANCELLED
-  saleOrderId String?   @map("sale_order_id") @db.Uuid
-  notes       String?
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id           String    @id @db.Uuid
+  inquiryNo    String    @unique @map("inquiry_no") // INQ-1403-XXXX
+  title        String
+  stage        String    @default("OPEN") // OPEN, OFFERS_RECEIVED, CLOSED, CANCELLED
+  saleOrderId  String?   @map("sale_order_id") @db.Uuid
+  currencyCode String    @default("IRT") @map("currency_code")
+  notes        String?
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
 
-  lines  SourcingInquiryLine[]
-  orders PurchaseOrder[]
+  currency Currency              @relation(fields: [currencyCode], references: [code])
+  lines    SourcingInquiryLine[]
+  orders   PurchaseOrder[]
 
   @@index([stage])
   @@map("sourcing_inquiries")
 }
 
 model SourcingInquiryLine {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  inquiryId        String   @map("inquiry_id") @db.Uuid
-  productId        String?  @map("product_id") @db.Uuid
-  productName      String   @map("product_name")
-  mill             String   @default("")
-  quantity         Decimal  @default(0) @db.Decimal(18, 3)
-  unit             String   @default("کیلوگرم")
-  targetPriceToman Decimal? @map("target_price_toman") @db.Decimal(18, 0)
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id          String   @id @db.Uuid
+  inquiryId   String   @map("inquiry_id") @db.Uuid
+  productId   String?  @map("product_id") @db.Uuid
+  productName String   @map("product_name")
+  mill        String   @default("")
+  uomId       String   @map("uom_id") @db.Uuid
+  quantity    Decimal  @default(0) @db.Decimal(18, 3)
+  targetPrice Decimal? @map("target_price") @db.Decimal(20, 4)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   inquiry SourcingInquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
   product Product?        @relation(fields: [productId], references: [id])
+  uom     Uom             @relation(fields: [uomId], references: [id])
 
   @@index([inquiryId])
   @@map("sourcing_inquiry_lines")
@@ -775,67 +835,74 @@ enum CrmStage {
 }
 
 model CrmLead {
-  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  title                String
-  contactId            String?   @map("contact_id") @db.Uuid
-  contactName          String    @map("contact_name")
-  contactPhone         String?   @map("contact_phone")
-  stage                CrmStage  @default(NEW)
-  priority             Int       @default(1)
-  expectedRevenueToman Decimal   @default(0) @map("expected_revenue_toman") @db.Decimal(18, 0)
-  expectedWeightKg     Decimal   @default(0) @map("expected_weight_kg") @db.Decimal(18, 3)
-  probability          Int       @default(20)
-  salespersonId        String?   @map("salesperson_id") @db.Uuid
-  salespersonName      String?   @map("salesperson_name")
-  lostReasonId         String?   @map("lost_reason_id") @db.Uuid
-  lostNotes            String?   @map("lost_notes")
-  saleOrderId          String?   @map("sale_order_id") @db.Uuid
-  tags                 Json      @default("[]")
-  notes                String?
-  closeDate            DateTime? @map("close_date") @db.Timestamptz(3)
-  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt            DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id               String    @id @db.Uuid
+  title            String
+  contactId        String?   @map("contact_id") @db.Uuid
+  contactName      String    @map("contact_name")
+  contactPhone     String?   @map("contact_phone")
+  stage            CrmStage  @default(NEW)
+  priority         Int       @default(1)
+  currencyCode     String    @default("IRT") @map("currency_code")
+  expectedRevenue  Decimal   @default(0) @map("expected_revenue") @db.Decimal(20, 4)
+  expectedWeightKg Decimal?  @map("expected_weight_kg") @db.Decimal(18, 3)
+  probability      Int       @default(20)
+  salespersonId    String?   @map("salesperson_id") @db.Uuid
+  salespersonName  String?   @map("salesperson_name")
+  lostReasonId     String?   @map("lost_reason_id") @db.Uuid
+  lostNotes        String?   @map("lost_notes")
+  saleOrderId      String?   @map("sale_order_id") @db.Uuid
+  tags             Json      @default("[]")
+  notes            String?
+  closeDate        DateTime? @map("close_date") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(3)
 
-  contact   Contact?    @relation(fields: [contactId], references: [id])
-  saleOrder SaleOrder?  @relation(fields: [saleOrderId], references: [id])
+  contact   Contact?   @relation(fields: [contactId], references: [id])
+  currency  Currency   @relation(fields: [currencyCode], references: [code])
+  saleOrder SaleOrder? @relation(fields: [saleOrderId], references: [id])
 
   @@index([stage, createdAt(sort: Desc)])
   @@index([contactId])
   @@index([salespersonId])
+  @@index([currencyCode])
   @@map("crm_leads")
 }
 
 model DailyPrice {
-  id               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  date             DateTime            @db.Date
-  productId        String?             @map("product_id") @db.Uuid
-  productName      String              @map("product_name")
-  category         ProductCategoryType @default(REBAR)
-  mill             String              @default("")
-  size             String              @default("")
-  standard         String              @default("")
-  unit             String              @default("کیلوگرم")
-  priceToman       Decimal             @map("price_toman") @db.Decimal(18, 0)
-  prevPriceToman   Decimal?            @map("prev_price_toman") @db.Decimal(18, 0)
-  priceChangeToman Decimal?            @map("price_change_toman") @db.Decimal(18, 0)
-  published        Boolean             @default(true)
-  announcedAt      DateTime            @default(now()) @map("announced_at") @db.Timestamptz(3)
-  notes            String?
-  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id           String              @id @db.Uuid
+  date         DateTime            @db.Date
+  productId    String?             @map("product_id") @db.Uuid
+  productName  String              @map("product_name")
+  category     ProductCategoryType @default(REBAR)
+  mill         String              @default("")
+  size         String              @default("")
+  standard     String              @default("")
+  uomId        String              @map("uom_id") @db.Uuid
+  currencyCode String              @default("IRT") @map("currency_code")
+  price        Decimal             @db.Decimal(20, 4)
+  prevPrice    Decimal?            @map("prev_price") @db.Decimal(20, 4)
+  priceChange  Decimal?            @map("price_change") @db.Decimal(20, 4)
+  published    Boolean             @default(true)
+  announcedAt  DateTime            @default(now()) @map("announced_at") @db.Timestamptz(3)
+  notes        String?
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  product Product? @relation(fields: [productId], references: [id])
+  product  Product? @relation(fields: [productId], references: [id])
+  uom      Uom      @relation(fields: [uomId], references: [id])
+  currency Currency @relation(fields: [currencyCode], references: [code])
 
   @@index([date(sort: Desc), category])
   @@index([mill])
+  @@index([currencyCode])
   @@map("daily_prices")
 }
 
 // ───────────── Weighbridge (قبوض باسکول آهن‌آلات) ─────────────
 
 model WeighbridgeSlip {
-  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id           String    @id @db.Uuid
   slipNo       String    @unique @map("slip_no") // WB-1403-XXXX
   saleOrderId  String?   @map("sale_order_id") @db.Uuid
   customerId   String?   @map("customer_id") @db.Uuid
